@@ -26,7 +26,15 @@ export function configFrom(env){
  // En desarrollo, localhost y 127.0.0.1 son la misma máquina: se aceptan los dos para que las fotos
  // y los borrados funcionen se abra la app con una dirección u otra. Solo afecta a orígenes locales.
  if(app.protocol==='http:')extraOrigins.push('http://'+(app.hostname==='localhost'?'127.0.0.1':'localhost')+(app.port?':'+app.port:''));
- return {port,host,origin,url,key,serviceKey:env.SUPABASE_SERVICE_ROLE_KEY||'',ready:!!(url&&key),allowedOrigins:[origin,...extraOrigins],supportEmail,legalName};
+ // La clave de servidor debe ser la secreta (sb_secret_… o JWT con rol service_role). Si por error se pega la pública,
+ // Supabase trata al servidor como visitante anónimo y rechaza guardar fotos y borrar datos: se desactiva y se avisa.
+ let serviceKey=String(env.SUPABASE_SERVICE_ROLE_KEY||'').trim(),serviceKeyProblem='';
+ if(serviceKey){
+  let role='';
+  if(!serviceKey.startsWith('sb_')){try{role=JSON.parse(Buffer.from(serviceKey.split('.')[1],'base64url').toString()).role||'';}catch{role='invalid';}}
+  if(serviceKey===key||serviceKey.startsWith('sb_publishable_')||(role&&role!=='service_role')){serviceKeyProblem='SERVICE_KEY_IS_NOT_SECRET';serviceKey='';}
+ }
+ return {port,host,origin,url,key,serviceKey,serviceKeyProblem,ready:!!(url&&key),allowedOrigins:[origin,...extraOrigins],supportEmail,legalName};
 }
 export function publicConfig(config){return {configured:config.ready,url:config.ready?config.url:'',publishableKey:config.ready?config.key:'',origin:config.origin,photosEnabled:config.ready&&!!config.serviceKey,supportEmail:config.supportEmail||''};}
 

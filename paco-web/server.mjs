@@ -203,6 +203,7 @@ export function startServer(env=process.env){
  // 120 s: una foto grande por red móvil lenta no debe cortarse a mitad de la subida.
  server.requestTimeout=120000;server.headersTimeout=15000;
  server.on('error',error=>console.error('SERVER_LISTEN_FAILED',error.code||'UNKNOWN'));
+ if(config.serviceKeyProblem)console.error('AVISO: SUPABASE_SERVICE_ROLE_KEY no es la clave secreta del proyecto (parece la clave pública). Las fotos y los borrados quedan desactivados hasta corregirla. En Supabase: Project Settings → API Keys → Secret key.');
  server.listen(config.port,config.host,()=>console.log('Pawco: '+config.origin+' — '+(config.ready?'Supabase configurado':'Pendiente de configuración')));
  return server;
 }

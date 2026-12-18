@@ -11,7 +11,7 @@ function fakeSupabase(){
   files:new Set([A+'/'+PET+'/pet.jpg',A+'/'+PET+'/memory.jpg',B+'/'+OTHER_PET+'/other.jpg'])
  };
  function createClient(url,key,options){
-  const token=/^Bearer (.+)$/.exec(options?.global?.headers?.Authorization||'')?.[1],service=key==='service-secret';
+  const token=/^Bearer (.+)$/.exec(options?.global?.headers?.Authorization||'')?.[1],service=key==='sb_secret_test';
   const viewer=db.tokens[token];
   const visible=table=>db[table].filter(row=>service||row.owner_id===viewer);
   function from(table){
@@ -47,7 +47,7 @@ function fakeSupabase(){
 }
 async function withServer(run,env={}){
  const fake=fakeSupabase();
- const config=configFrom({SUPABASE_URL:'https://project.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_example',SUPABASE_SERVICE_ROLE_KEY:'service-secret',APP_ORIGIN:'http://127.0.0.1:4174',...env});
+ const config=configFrom({SUPABASE_URL:'https://project.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_example',SUPABASE_SERVICE_ROLE_KEY:'sb_secret_test',APP_ORIGIN:'http://127.0.0.1:4174',...env});
  const server=createServer(config,{createClient:fake.createClient});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const base='http://127.0.0.1:'+server.address().port;
  const call=(method,path,{token='token-a',origin=config.origin,headers={},body}={})=>fetch(base+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(origin?{Origin:origin}:{}),...headers},body});
