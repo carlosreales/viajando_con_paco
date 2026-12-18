@@ -38,6 +38,17 @@ const workspaceFiles={name:'workspace-files',setup(builder){
 await mkdir(path.join(root,'dist'),{recursive:true});
 await mkdir(path.join(root,'dist','fonts'),{recursive:true});
 await build({entryPoints:[path.join(root,'src','app.js')],plugins:[workspaceFiles],bundle:true,format:'esm',outfile:path.join(root,'dist','app.js'),platform:'browser',target:['es2022'],minify:true});
-for(const file of ['index.html','style.css','dog.svg','paco-mark.svg','manifest.webmanifest','register-sw.js','sw.js'])await copyFile(path.join(root,'src',file),path.join(root,'dist',file));
+for(const file of ['index.html','privacidad.html','terminos.html','eliminar-cuenta.html','ayuda.html','style.css','dog.svg','paco-mark.svg','manifest.webmanifest','register-sw.js','sw.js'])await copyFile(path.join(root,'src',file),path.join(root,'dist',file));
 for(const weight of ['400','500','600','700'])await copyFile(path.join(root,'src','fonts','bricolage-grotesque-'+weight+'.ttf'),path.join(root,'dist','fonts','bricolage-grotesque-'+weight+'.ttf'));
-console.log('Paco build OK');
+// Iconos PNG a partir de la marca: los exigen la instalación en Android, iOS y las tiendas.
+const sharp=(await import('sharp')).default;
+const mark=await readFile(path.join(root,'src','paco-mark.svg'));
+await mkdir(path.join(root,'dist','icons'),{recursive:true});
+async function iconFile(name,size,ratio){
+ const inner=Math.round(size*ratio);
+ const logo=await sharp(mark,{density:600}).resize(inner,inner,{fit:'contain',background:{r:0,g:0,b:0,alpha:0}}).png().toBuffer();
+ await sharp({create:{width:size,height:size,channels:4,background:'#F6F4F2'}}).composite([{input:logo,gravity:'center'}]).png().toFile(path.join(root,'dist','icons',name));
+}
+await iconFile('icon-192.png',192,.78);await iconFile('icon-512.png',512,.78);
+await iconFile('icon-maskable-512.png',512,.56);await iconFile('apple-touch-icon.png',180,.72);await iconFile('favicon.png',64,.9);
+console.log('Pawco build OK');

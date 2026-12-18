@@ -64,3 +64,22 @@ test('Storage policy: private bucket and user-scoped reads; no direct uploads',a
  }finally{await db.close();}
 });
 
+test('PostgreSQL 005: accepts the local "today" one day ahead of UTC, still rejects later dates',async()=>{
+ const db=new PGlite();
+ try{
+  await db.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS; CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY); CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$; GRANT USAGE ON SCHEMA public,auth TO anon,authenticated,service_role; GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated,anon;`);
+  for(const file of ['001_schema.sql','003_vaccinations.sql','005_fecha_local.sql','005_fecha_local.sql'])await db.exec(await readFile(new URL('../supabase/'+file,import.meta.url),'utf8'));
+  await db.exec(`INSERT INTO auth.users VALUES('${a}'),('${b}');`);
+  async function as(id,sql){await db.exec(`SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','${id}',false);`);try{return await db.query(sql);}finally{await db.exec('RESET ROLE');}}
+  const utc=`(now() AT TIME ZONE 'UTC')::date`;
+  await as(a,`INSERT INTO paco_pets(id,name,species,birth_date) VALUES('${pet}','Paco','DOG','2023-01-01')`);
+  await as(a,`INSERT INTO paco_memories(pet_id,title,event_date) VALUES('${pet}','Mañana local',${utc}+1)`);
+  await as(a,`INSERT INTO paco_vaccinations(pet_id,vaccine_name,administered_on) VALUES('${pet}','Rabia',${utc}+1)`);
+  await as(a,`INSERT INTO paco_pets(name,species,birth_date) VALUES('Recién nacida','CAT',${utc}+1)`);
+  await assert.rejects(as(a,`INSERT INTO paco_memories(pet_id,title,event_date) VALUES('${pet}','Futuro',${utc}+2)`),/PACO_INVALID_DATE/);
+  await assert.rejects(as(a,`INSERT INTO paco_vaccinations(pet_id,vaccine_name,administered_on) VALUES('${pet}','Futura',${utc}+2)`),/PACO_INVALID_VACCINATION_DATE/);
+  await assert.rejects(as(b,`INSERT INTO paco_pets(name,species,birth_date) VALUES('Futuro','CAT',${utc}+2)`),/PACO_INVALID_DATE/);
+  await assert.rejects(as(b,`INSERT INTO paco_memories(pet_id,title,event_date) VALUES('${pet}','Intruso','2024-01-01')`),/PACO_NOT_FOUND/);
+  await assert.rejects(as(a,`SELECT public.paco_pet_rules()`),/permission denied/);
+ }finally{await db.close();}
+});

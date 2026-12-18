@@ -13,7 +13,17 @@ export function configFrom(env){
  if(key&&!key.startsWith('sb_publishable_')){
   try{const claims=JSON.parse(Buffer.from(key.split('.')[1],'base64url').toString());if(claims.role!=='anon')throw Error();}catch{throw Error('PUBLIC_KEY_MUST_BE_ANON');}
  }
- return {port,host,origin,url,key,serviceKey:env.SUPABASE_SERVICE_ROLE_KEY||'',ready:!!(url&&key)};
+ // Orígenes adicionales autorizados a llamar a /api (p. ej. la app híbrida: capacitor://localhost, https://localhost).
+ const extraOrigins=String(env.EXTRA_ORIGINS||'').split(',').map(v=>v.trim()).filter(Boolean);
+ for(const extra of extraOrigins){
+  const u=new URL(extra);
+  const native=extra==='capacitor://localhost'||extra==='https://localhost'||extra==='http://localhost';
+  if(!native&&(u.protocol!=='https:'||u.origin!==extra))throw Error('INVALID_EXTRA_ORIGIN');
+ }
+ const supportEmail=String(env.SUPPORT_EMAIL||'').trim();
+ if(supportEmail&&!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(supportEmail))throw Error('INVALID_SUPPORT_EMAIL');
+ const legalName=String(env.LEGAL_NAME||'').trim().slice(0,120);
+ return {port,host,origin,url,key,serviceKey:env.SUPABASE_SERVICE_ROLE_KEY||'',ready:!!(url&&key),allowedOrigins:[origin,...extraOrigins],supportEmail,legalName};
 }
-export function publicConfig(config){return {configured:config.ready,url:config.ready?config.url:'',publishableKey:config.ready?config.key:'',origin:config.origin,photosEnabled:config.ready&&!!config.serviceKey};}
+export function publicConfig(config){return {configured:config.ready,url:config.ready?config.url:'',publishableKey:config.ready?config.key:'',origin:config.origin,photosEnabled:config.ready&&!!config.serviceKey,supportEmail:config.supportEmail||''};}
 

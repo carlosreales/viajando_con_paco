@@ -26,14 +26,10 @@ export function ageLabel(birth,now=today()) {
  if(months<24)return months+' meses';
  return Math.floor(months/12)+' años'+(months%12?' y '+months%12+' meses':'');
 }
-export function codeError(code,expires,now=Date.now()) {
- if(now>=expires)return 'Este código ha caducado. Solicita uno nuevo.';
- return code==='123456'?'':'El código no coincide. Prueba con 123456.';
-}
 export function vaccineError(v,birthDate,now=today()) {
  if(!v.vaccineName?.trim()||v.vaccineName.trim().length>100)return 'Escribe el nombre de la vacuna (máximo 100 caracteres).';
- if(!dateValid(v.administeredOn)||v.administeredOn<birthDate||v.administeredOn>now)return 'La fecha de aplicación debe estar entre su nacimiento y hoy.';
- if(v.nextDueOn&&(!dateValid(v.nextDueOn)||v.nextDueOn<v.administeredOn))return 'La próxima dosis no puede ser anterior a la aplicación.';
+ if(!dateValid(v.administeredOn)||v.administeredOn<birthDate||v.administeredOn>now)return 'La fecha de la vacuna debe estar entre su nacimiento y hoy.';
+ if(v.nextDueOn&&(!dateValid(v.nextDueOn)||v.nextDueOn<v.administeredOn))return 'La próxima dosis no puede ser anterior a la fecha de la vacuna.';
  if((v.notes||'').length>1000)return 'Las notas no pueden superar 1.000 caracteres.';
  return '';
 }
@@ -43,7 +39,31 @@ export function vaccineReminder(nextDueOn,now=today()) {
  if(days<0)return {kind:'OVERDUE',label:'Vencida'};
  if(days===0)return {kind:'DUE',label:'Vence hoy'};
  if(days<=30)return {kind:'DUE',label:'Vence en '+days+' '+(days===1?'día':'días')};
- return {kind:'UPCOMING',label:'Próxima: '+nextDueOn};
+ return {kind:'UPCOMING',label:'Próxima: '+formatDate(nextDueOn,'short')};
 }
 export function escapeHtml(v) { return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-
+const MONTHS=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+// Fechas legibles: "15 de diciembre de 2026" (long), "15 dic 2026" (short) o "diciembre de 2026" (month).
+export function formatDate(value,style='long') {
+ if(!dateValid(value))return '';
+ const [y,m,d]=value.split('-').map(Number);
+ if(style==='month')return MONTHS[m-1]+' de '+y;
+ if(style==='short')return d+' '+MONTHS[m-1].slice(0,3)+' '+y;
+ return d+' de '+MONTHS[m-1]+' de '+y;
+}
+// Peso con coma decimal, como se escribe en español: 28,5 kg.
+export function formatWeight(weight) {
+ const n=Number(weight);
+ if(!Number.isFinite(n)||n<=0)return '';
+ return String(Math.round(n*10)/10).replace('.',',')+' kg';
+}
+// Para quien no conoce la fecha exacta: calcula un nacimiento aproximado desde "unos X años y Y meses".
+export function birthFromAge(years,months,now=today()) {
+ const y=Math.trunc(Number(years)||0),mo=Math.trunc(Number(months)||0);
+ if(y<0||mo<0||mo>11||y>40||(y===0&&mo===0))return '';
+ const [ny,nm,nd]=now.split('-').map(Number);
+ const total=ny*12+(nm-1)-(y*12+mo);
+ const by=Math.floor(total/12),bm=total%12+1;
+ const day=Math.min(nd,new Date(Date.UTC(by,bm,0)).getUTCDate());
+ return [by,String(bm).padStart(2,'0'),String(day).padStart(2,'0')].join('-');
+}

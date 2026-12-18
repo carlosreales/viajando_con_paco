@@ -9,5 +9,7 @@ test('Mobile shell is installable and never caches private API responses',async(
  assert.match(html,/viewport-fit=cover/);assert.match(html,/manifest\.webmanifest/);assert.match(html,/register-sw\.js/);
  assert.equal(JSON.parse(manifest).display,'standalone');
  assert.match(worker,/url\.pathname\.startsWith\('\/api\/'\)/);assert.match(worker,/request\.method!==['"]GET['"]/);
- assert.match(app,/photo-preview/);assert.match(app,/isUnauthenticated\(e\)/);assert.match(css,/safe-area-inset-bottom/);assert.match(css,/font-size:16px/);
+ assert.match(app,/photo-preview/);assert.match(app,/isUnauthenticated\(e\)/);assert.match(css,/safe-area-inset-bottom/);assert.match(css,/font-size:1[6-9]px/);assert.match(css,/\[hidden\]\{display:none!important\}/);
+ assert.doesNotMatch(app,/esm\.sh/);assert.match(app,/from '@supabase\/supabase-js'/);assert.match(worker,/cache\.add\(url\)\.catch/);
+ assert.ok(JSON.parse(manifest).icons.some(icon=>icon.purpose==='maskable'&&icon.type==='image/png'));
 });

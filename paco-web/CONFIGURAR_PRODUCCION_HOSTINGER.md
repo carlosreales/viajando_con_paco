@@ -13,7 +13,10 @@ En el panel de Hostinger, añade estas variables; no subas un archivo `.env` ni 
 | `APP_ORIGIN` | `https://tu-dominio.example` sin `/` final |
 | `SUPABASE_URL` | URL HTTPS pública del proyecto Supabase |
 | `SUPABASE_PUBLISHABLE_KEY` | Clave publicable `sb_publishable_...` del proyecto |
-| `SUPABASE_SERVICE_ROLE_KEY` | Clave privada de servidor; sólo en Hostinger |
+| `SUPABASE_SERVICE_ROLE_KEY` | Clave privada de servidor; sólo en Hostinger. Necesaria para fotos y para eliminar recuerdos, mascotas y cuentas |
+| `SUPPORT_EMAIL` | Correo de soporte que verán los usuarios en Perfil y en las páginas legales |
+| `LEGAL_NAME` | Nombre del responsable que figura en privacidad y términos |
+| `EXTRA_ORIGINS` | Vacío en la web. Para la app híbrida: `capacitor://localhost,https://localhost` |
 
 Hostinger puede conectar un proyecto Supabase desde su asistente de base de datos e instalar sus variables automáticamente. Confirma que los nombres coincidan con esta tabla y que la clave de servicio quede privada.
 
@@ -34,5 +37,12 @@ Usa el dominio exacto de producción. Supabase usa estas direcciones para confir
 2. Registra una cuenta de prueba, confirma el correo, inicia sesión y recupera la contraseña.
 3. Registra una mascota y carga una imagen JPEG, PNG o WebP.
 4. Comprueba con una segunda cuenta que no puede consultar ni sustituir datos o fotos de la primera.
+5. Abre `/manifest.webmanifest` y `/fonts/bricolage-grotesque-400.ttf`: deben responder 200.
+6. Abre `/privacidad`: debe mostrar tu correo de soporte y el nombre del responsable.
+7. Edita y elimina un recuerdo, y con la cuenta de prueba usa Perfil → Eliminar mi cuenta. Después no debe ser posible iniciar sesión con ella.
+
+## Base de datos
+
+Ejecuta una vez `supabase/005_fecha_local.sql` en el editor SQL de Supabase. Corrige el rechazo de fechas «de hoy» en zonas horarias por delante de UTC y no modifica tablas ni datos.
 
 Si falla la primera publicación, revisa los registros del deployment y el estado de **Deployments** en Hostinger. No edites manualmente `public_html`, porque Hostinger lo regenera al desplegar.

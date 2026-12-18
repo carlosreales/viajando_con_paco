@@ -1,13 +1,13 @@
 {
   "name": "paco-dejando-huella",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node --env-file-if-exists=.env hostinger.mjs",
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check server.mjs && node --check hostinger.mjs && node --check src/app.js && node --check src/backend.js && node --check lib/photos.mjs"
+    "check": "node --check server.mjs && node --check hostinger.mjs && node --check src/app.js && node --check src/backend.js && node --check src/domain.js && node --check src/sw.js && node --check lib/photos.mjs && node --check lib/config.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",

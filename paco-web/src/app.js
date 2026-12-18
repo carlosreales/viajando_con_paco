@@ -1,214 +1,469 @@
+import {createClient} from '@supabase/supabase-js';
 import {createBackend,isUnauthenticated,message} from './backend.js';
-import {petError,today,ageLabel,vaccineError,vaccineReminder,escapeHtml as esc} from './domain.js';
-import {BREED_OTHER,breedsForSpecies} from './breeds.js';
+import {petError,today,ageLabel,vaccineError,vaccineReminder,formatDate,formatWeight,birthFromAge,escapeHtml as esc} from './domain.js';
+import {breedsForSpecies} from './breeds.js';
+
 const app=document.querySelector('#app');
-const state={screen:'loading',tab:'home',user:null,pets:[],pet:null,memories:[],vaccinations:[],email:'',purpose:'signup',busy:false,error:'',notice:'',editing:false,petRequestId:null,memoryRequestId:null,vaccineRequestId:null,vaccineEditing:null,lastSend:0,recovery:false};
+// En la web la API vive en el mismo dominio. La app híbrida define window.PAWCO_CONFIG.apiBase.
+const API_BASE=(window.PAWCO_CONFIG&&window.PAWCO_CONFIG.apiBase)||'';
+const AUTH_SCREENS=['welcome','login','register','forgot','confirm','recovery-sent'];
+const TABS=['home','diary','health','profile'];
+const SPECIES={DOG:'Perro',CAT:'Gato',OTHER:'Otra mascota'};
+const state={
+ screen:'loading',tab:'home',user:null,pets:[],pet:null,memories:[],vaccinations:[],
+ email:'',purpose:'signup',busy:false,error:'',notice:'',lastSend:0,recovery:false,signedAt:0,
+ petEditing:null,petRequestId:null,memoryEditing:null,memoryRequestId:null,memoryTitle:'',vaccineEditing:null,vaccineRequestId:null
+};
 let api,config;
-function authRedirectOrigin(fallback){
- try{
-  const origin=new URL(window.location.origin).origin;
-  const url=new URL(origin);
-  const local=['127.0.0.1','localhost','[::1]'].includes(url.hostname);
-  return url.protocol==='https:'||(url.protocol==='http:'&&local)?origin:fallback;
- }catch{return fallback;}
+
+/* ---------- Piezas de interfaz ---------- */
+const ICONS={
+ home:'<path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/>',
+ diary:'<path d="M6 4h11a1 1 0 0 1 1 1v15H7a2 2 0 0 1-2-2V5a1 1 0 0 1 1-1z"/><path d="M9 9h6M9 13h4"/>',
+ plus:'<path d="M12 5v14M5 12h14"/>',
+ health:'<path d="M12 20s-7-4.3-7-9.6A4 4 0 0 1 12 8a4 4 0 0 1 7 2.4C19 15.7 12 20 12 20z"/><path d="M9.5 12.5h1.7l.8-1.8 1 3.3.8-1.5h1.2"/>',
+ profile:'<circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.4 3.6-5 7-5s6.2 1.6 7 5"/>',
+ edit:'<path d="M5 19h3.5L19 8.5 15.5 5 5 15.5z"/><path d="m13.5 7 3.5 3.5"/>',
+ camera:'<path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
+ back:'<path d="M14.5 5.5 8 12l6.5 6.5"/>'
+};
+const icon=name=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'+ICONS[name]+'</svg>';
+const brand='<a href="/" class="brand" aria-label="Pawco, inicio"><img class="brand-mark" src="/paco-mark.svg" alt=""><span class="brand-copy"><strong>Pawco</strong><small>dejando huella</small></span></a>';
+const legalLinks='<nav class="legal-links" aria-label="Información legal"><a href="/privacidad" target="_blank" rel="noopener">Privacidad</a><a href="/terminos" target="_blank" rel="noopener">Términos</a><a href="/ayuda" target="_blank" rel="noopener">Ayuda</a></nav>';
+function field(name,label,type='text',value='',attrs='',hint=''){
+ return '<label class="field"><span class="field-label">'+label+'</span>'+(hint?'<span class="field-hint">'+hint+'</span>':'')+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+attrs+'></label>';
 }
-const brand='<a href="/" class="brand" aria-label="Pawco dejando huella, inicio"><img class="brand-mark" src="/paco-mark.svg" alt=""><span class="brand-copy"><strong>Pawco</strong><small>dejando huella</small></span></a>';
-const field=(name,label,type='text',value='',attrs='')=>'<label class="field"><span>'+label+'</span><input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+attrs+'></label>';
-const password=(name,label)=>field(name,label,'password','','required minlength="10" autocomplete="'+(state.screen==='login'?'current-password':'new-password')+'"')+'<button type="button" class="text-button align-right" data-show="'+name+'">Mostrar contraseña</button>';
-const submit=label=>'<button class="primary" type="submit">'+label+' <span aria-hidden="true">↗</span></button>';
-const back=screen=>'<button class="back" data-screen="'+screen+'">← Volver</button>';
-function alerts(){return '<p id="error" class="error" role="alert" '+(!state.error?'hidden':'')+'>'+esc(state.error)+'</p><p id="notice" class="notice" role="status">'+esc(state.notice)+'</p>';}
-function title(kicker,heading,body=''){return '<p class="eyebrow accent">'+kicker+'</p><h1 class="page-title" tabindex="-1">'+heading+'</h1><p class="muted intro">'+body+'</p>';}
-function authLayout(content){return '<div class="auth-shell"><aside class="story">'+brand+'<div class="story-copy"><p class="eyebrow">SU VIDA, CONTIGO</p><h2>Las pequeñas cosas.<br>Una gran historia.</h2><p>Sus primeras veces. Vuestros mejores días.<br>Todos esos recuerdos que merecen quedarse.</p></div><div class="dog-scene"><div class="orbit"></div><img src="/dog.svg" alt="Ilustración de Pawco dejando huella"><span class="memory-tag tag-two">Una vida llena de momentos</span></div></aside><main class="auth-main"><div class="mobile-brand">'+brand+'</div><div class="form-content">'+content+'</div><p class="fine">Pawco dejando huella · Beta privada</p></main></div>';}
-function setup(){return authLayout(title('ANTES DE EMPEZAR','Conectemos su historia.','La aplicación está preparada para Supabase, pero todavía falta configurar el proyecto.')+'<ol class="setup-list"><li>Crea el proyecto y ejecuta las dos migraciones SQL.</li><li>Configura el correo y las plantillas con código.</li><li>Completa el archivo .env y reinicia el servidor.</li></ol><p class="info-note">Consulta CONFIGURAR.md en la carpeta real. No se aceptan usuarios ni se simula el acceso mientras falte la conexión.</p><button class="primary" data-action="reload">Comprobar configuración ↗</button>');}
+function textarea(name,label,value,attrs=''){
+ return '<label class="field"><span class="field-label">'+label+'</span><textarea name="'+name+'" rows="4" '+attrs+'>'+esc(value)+'</textarea></label>';
+}
+function password(name,label,hint=''){
+ const current=state.screen==='login'||state.screen==='delete-account';
+ return '<div class="password-field">'+field(name,label,'password','','required '+(current?'':'minlength="10" ')+'autocomplete="'+(current?'current-password':'new-password')+'"',hint)+'<button type="button" class="text-button show-password" data-show="'+name+'">Mostrar</button></div>';
+}
+const submit=label=>'<button class="primary" type="submit" data-label="'+esc(label)+'">'+esc(label)+'</button>';
+const backButton=()=>'<button type="button" class="back" data-action="back">'+icon('back')+'Volver</button>';
+function alerts(){
+ return '<p id="error" class="error" role="alert" '+(state.error?'':'hidden')+'>'+esc(state.error)+'</p>'+(state.notice?'<p class="notice" role="status">'+esc(state.notice)+'</p>':'');
+}
+function heading(text,body=''){
+ return '<h1 class="page-title" tabindex="-1">'+text+'</h1>'+(body?'<p class="intro">'+body+'</p>':'');
+}
+// Campo de foto reutilizable dentro de un formulario: elegir, ver y quitar antes de guardar.
+function photoField(currentUrl,kind,id){
+ const enabled=config.photosEnabled;
+ return '<div class="photo-field" data-kind="'+kind+'" data-id="'+esc(id||'')+'"><span class="field-label">Foto (opcional)</span>'
+  +(currentUrl?'<div class="photo-current"><img src="'+esc(currentUrl)+'" alt="Foto actual"><button type="button" class="text-button danger" data-action="remove-photo">Quitar foto</button></div>':'')
+  +'<input class="photo-input" id="photo-input" name="photo" type="file" accept="image/*" '+(enabled?'':'disabled')+'>'
+  +'<label class="photo-picker" for="photo-input">'+icon('camera')+'<span>'+(currentUrl?'Cambiar la foto':'Elegir una foto')+'</span></label>'
+  +'<div class="photo-preview" hidden><img alt="Foto elegida"><span class="photo-file-name"></span><button class="text-button" type="button" data-action="clear-photo">Quitar</button></div>'
+  +'<p class="photo-status field-hint" role="status">'+(enabled?'Solo tú podrás verla.':'Las fotos no están disponibles en este momento.')+'</p></div>';
+}
+
+/* ---------- Pantallas de acceso ---------- */
+function authLayout(content,footer=true){
+ return '<div class="auth-shell"><aside class="story">'+brand+'<div class="story-copy"><h2>Las pequeñas cosas.<br>Una gran historia.</h2><p>Sus primeras veces, sus mejores días y su salud, en un solo lugar.</p></div><div class="dog-scene"><div class="orbit"></div><img src="/dog.svg" alt=""></div></aside><main class="auth-main"><div class="mobile-brand">'+brand+'</div><div class="form-content">'+content+'</div>'+(footer?legalLinks:'')+'</main></div>';
+}
+function statusScreen(title,body,actions){return authLayout(heading(title,body)+alerts()+actions,false);}
 function auth(){
- let content='';
- if(state.screen==='welcome')content=title('BIENVENIDO A PAWCO','Toda su vida.<br>Siempre cerca.','Un diario privado para guardar sus recuerdos, su salud y cada etapa.')+'<ul class="welcome-benefits"><li>Recuerdos y fotos solo para ti</li><li>Su cartilla siempre a mano</li><li>Un lugar para volver a sus días</li></ul><button class="primary" data-screen="register">Empezar nuestra historia ↗</button><button class="secondary" data-screen="login">Ya tengo una cuenta</button>';
- if(state.screen==='login')content=back('welcome')+title('DE NUEVO EN CASA','Hola otra vez.','Accede a tus mascotas y a sus recuerdos.')+'<form id="login">'+field('email','Correo electrónico','email',state.email,'required autocomplete="email"')+password('password','Contraseña')+alerts()+submit('Entrar')+'</form><button class="text-button" data-screen="forgot">¿Olvidaste tu contraseña?</button><button class="text-button" data-screen="register">Crear una cuenta</button>';
- if(state.screen==='register')content=back('welcome')+title('VUESTRA HISTORIA EMPIEZA AQUÍ','Hagámoslo oficial.','Te enviaremos un enlace para confirmar tu correo.')+'<form id="register">'+field('email','Correo electrónico','email',state.email,'required autocomplete="email"')+password('password','Contraseña (mínimo 10 caracteres)')+'<label class="check"><input type="checkbox" required><span>Entiendo que esta es una beta privada y que los datos se guardarán en el servicio de Pawco dejando huella. No introduciré información sensible.</span></label>'+alerts()+submit('Crear mi espacio')+'</form>';
- if(state.screen==='forgot')content=back('login')+title('NO PASA NADA','Recupera tu acceso.','Si existe una cuenta para ese correo, recibirás un enlace seguro para crear una contraseña nueva.')+'<form id="forgot">'+field('email','Correo electrónico','email',state.email,'required autocomplete="email"')+alerts()+submit('Enviar enlace')+'</form>';
- if(state.screen==='confirm')content=back('register')+title('REVISA TU CORREO','Un pequeño paso más.','Te enviamos un enlace de confirmación. Ábrelo en este navegador para entrar a Pawco.')+'<div class="email-pill">'+esc(state.email)+'</div><p class="info-note">Revisa también la carpeta de spam.</p><button class="primary" data-screen="login">Ya confirmé mi correo ↗</button><button class="text-button" data-action="resend">Reenviar enlace</button>';
- if(state.screen==='recovery-sent')content=back('forgot')+title('REVISA TU CORREO','Tu enlace está en camino.','Si existe una cuenta para este correo, abre el enlace que recibirás en este navegador para elegir una nueva contraseña.')+'<div class="email-pill">'+esc(state.email)+'</div><p class="info-note">Revisa también la carpeta de spam.</p><button class="text-button" data-action="resend">Reenviar enlace</button>';
- if(state.screen==='reset')content=title('VOLVAMOS A CASA','Una nueva contraseña.','Al terminar se cerrarán tus sesiones y podrás entrar de nuevo.')+'<form id="reset">'+password('password','Nueva contraseña')+password('confirm','Repetir contraseña')+alerts()+submit('Guardar contraseña')+'</form><button class="text-button" data-action="logout">Cancelar y salir</button>';
- return authLayout(content);
+ const email=()=>field('email','Correo electrónico','email',state.email,'required autocomplete="email" inputmode="email" autocapitalize="none"');
+ switch(state.screen){
+  case 'login':return authLayout(backButton()+heading('Iniciar sesión')+'<form id="login" novalidate>'+email()+password('password','Contraseña')+alerts()+submit('Entrar')+'</form><div class="link-row"><button class="text-button" data-screen="forgot">Olvidé mi contraseña</button><button class="text-button" data-screen="register">Crear una cuenta</button></div>');
+  case 'register':return authLayout(backButton()+heading('Crear cuenta','Te enviaremos un correo para confirmar que es tuyo.')+'<form id="register" novalidate>'+email()+password('password','Contraseña','Mínimo 10 caracteres.')+'<label class="check"><input type="checkbox" name="terms" required><span>Acepto los <a href="/terminos" target="_blank" rel="noopener">Términos de uso</a> y la <a href="/privacidad" target="_blank" rel="noopener">Política de privacidad</a>.</span></label>'+alerts()+submit('Crear cuenta')+'</form>');
+  case 'forgot':return authLayout(backButton()+heading('Recuperar contraseña','Escribe tu correo y te enviaremos un enlace para crear una contraseña nueva.')+'<form id="forgot" novalidate>'+email()+alerts()+submit('Enviar enlace')+'</form>');
+  case 'confirm':return authLayout(backButton()+heading('Revisa tu correo','Te enviamos un enlace para activar tu cuenta. Ábrelo desde este mismo dispositivo.')+'<p class="email-pill">'+esc(state.email)+'</p><p class="info-note">Si no lo ves en unos minutos, mira en la carpeta de correo no deseado.</p>'+alerts()+'<button class="primary" data-screen="login">Ya confirmé mi correo</button><button class="text-button" data-action="resend">Enviar el correo otra vez</button>');
+  case 'recovery-sent':return authLayout(backButton()+heading('Revisa tu correo','Si hay una cuenta con ese correo, recibirás un enlace para crear una contraseña nueva. Ábrelo desde este mismo dispositivo.')+'<p class="email-pill">'+esc(state.email)+'</p><p class="info-note">Si no lo ves en unos minutos, mira en la carpeta de correo no deseado.</p>'+alerts()+'<button class="text-button" data-action="resend">Enviar el correo otra vez</button>');
+  case 'reset':return authLayout(heading('Nueva contraseña','Al guardarla tendrás que iniciar sesión de nuevo.')+'<form id="reset" novalidate>'+password('password','Nueva contraseña','Mínimo 10 caracteres.')+password('confirm','Repite la contraseña')+alerts()+submit('Guardar contraseña')+'</form><button class="text-button" data-action="logout">Cancelar</button>',false);
+  default:return authLayout(heading('El diario privado de tu mascota','Guarda sus recuerdos, sus fotos y sus vacunas. Solo tú puedes verlos.')+'<ul class="welcome-benefits"><li>Sus mejores momentos, con fecha y foto</li><li>Sus vacunas siempre a mano</li><li>Avisos cuando se acerca una dosis</li></ul>'+alerts()+'<button class="primary" data-screen="register">Crear cuenta</button><button class="secondary" data-screen="login">Ya tengo cuenta</button>');
+ }
 }
+
+/* ---------- Pantallas de la aplicación ---------- */
 function petForm(){
- const p=state.editing?state.pet:null;
- const species=p?.species||'DOG';
- return title('SU PERFIL',p?'Los detalles importan.':'¿Quién te acompaña?','Empieza por lo esencial. Podrás completar los demás detalles cuando quieras.')+'<form id="pet">'+field('name','Nombre','text',p?.name||'','required maxlength="80"')+'<label class="field"><span>Especie</span><select name="species">'+[['DOG','Perro'],['CAT','Gato'],['OTHER','Otra']].map(([v,l])=>'<option value="'+v+'" '+(species===v?'selected':'')+'>'+l+'</option>').join('')+'</select></label>'+field('birthDate','Fecha de nacimiento','date',p?.birth_date||'','required max="'+today()+'"')+'<label class="check"><input name="estimated" type="checkbox" '+(p?.estimated?'checked':'')+'>Es una fecha aproximada</label><details class="optional-details" '+(p?'open':'')+'><summary>Añadir detalles opcionales</summary><div id="breed-field">'+breedField(species,p?.breed||'')+'</div><div class="two-fields">'+field('weight','Peso en kg','number',p?.weight||'','min="0.1" max="120" step="0.1"')+'<label class="field"><span>Sexo</span><select name="gender">'+[['UNKNOWN','No lo sé'],['MALE','Macho'],['FEMALE','Hembra']].map(([v,l])=>'<option value="'+v+'" '+(p?.gender===v?'selected':'')+'>'+l+'</option>').join('')+'</select></label></div></details>'+alerts()+submit(p?'Guardar cambios':'Crear su perfil')+'</form>'+(state.pets.length?'<button class="text-button" data-action="cancel-pet">Cancelar</button>':'');
+ const p=state.petEditing,species=p?.species||'DOG',first=!state.pets.length;
+ return (first?'':backButton())+heading(p?'Editar a '+esc(p.name):first?'¿Cómo se llama tu mascota?':'Nueva mascota',p?'':'Con el nombre y la edad es suficiente. Lo demás puedes completarlo después.')
+  +'<form id="pet" novalidate>'+field('name','Nombre','text',p?.name||'','required maxlength="80" autocomplete="off" autocapitalize="words"')
+  +'<fieldset class="choice-group"><legend class="field-label">¿Qué es?</legend><div class="choices">'+Object.entries(SPECIES).map(([v,l])=>'<label class="choice"><input type="radio" name="species" value="'+v+'" '+(species===v?'checked':'')+'><span>'+l+'</span></label>').join('')+'</div></fieldset>'
+  +'<div data-birth="exact">'+field('birthDate','Fecha de nacimiento','date',p?.birth_date||'','max="'+today()+'"')+'</div>'
+  +'<div data-birth="approx" hidden><span class="field-label">¿Qué edad tiene más o menos?</span><div class="two-fields">'+field('ageYears','Años','number','','min="0" max="40" step="1" inputmode="numeric"')+field('ageMonths','Meses','number','','min="0" max="11" step="1" inputmode="numeric"')+'</div></div>'
+  +'<label class="check"><input name="estimated" type="checkbox" '+(p?.estimated?'checked':'')+'><span>No sé la fecha exacta</span></label>'
+  +'<details class="optional-details" '+(p?'open':'')+'><summary>Más detalles (opcional)</summary><div id="breed-field">'+breedField(species,p?.breed||'')+'</div><div class="two-fields">'+field('weight','Peso en kg','text',p?.weight?String(p.weight).replace('.',','):'','inputmode="decimal" maxlength="6"')
+  +'<label class="field"><span class="field-label">Sexo</span><select name="gender">'+[['UNKNOWN','No lo sé'],['MALE','Macho'],['FEMALE','Hembra']].map(([v,l])=>'<option value="'+v+'" '+(p?.gender===v?'selected':'')+'>'+l+'</option>').join('')+'</select></label></div></details>'
+  +photoField(p?.photo||'','pet',p?.id)+alerts()+submit(p?'Guardar cambios':'Guardar')+'</form>'
+  +(p?'<div class="danger-zone"><button class="text-button danger" data-action="delete-pet">Eliminar a '+esc(p.name)+'</button></div>':'');
 }
 function breedField(species,current=''){
  const breeds=breedsForSpecies(species);
- if(!breeds.length)return field('breed','Raza o tipo (opcional)','text',current,'maxlength="80"');
- const listed=breeds.includes(current),choice=listed?current:(current?BREED_OTHER:'');
- return '<label class="field"><span>Raza (opcional)</span><select name="breed"><option value="">Selecciona una raza</option>'+breeds.map(b=>'<option value="'+esc(b)+'" '+(choice===b?'selected':'')+'>'+esc(b)+'</option>').join('')+'<option value="'+BREED_OTHER+'" '+(choice===BREED_OTHER?'selected':'')+'>Otra raza (escribir manualmente)</option></select></label><label class="field" data-custom-breed '+(choice===BREED_OTHER?'':'hidden')+'><span>Escribe la raza</span><input name="customBreed" type="text" value="'+esc(choice===BREED_OTHER?current:'')+'" maxlength="80" '+(choice===BREED_OTHER?'required':'')+'></label><p class="fine">Catálogo internacional · También puedes registrar cruces o razas no listadas.</p>';
+ return field('breed',breeds.length?'Raza':'Raza o tipo','text',current,'maxlength="80" autocomplete="off"'+(breeds.length?' list="breed-list"':''),breeds.length?'Empieza a escribir y elige de la lista, o escribe la tuya.':'')
+  +(breeds.length?'<datalist id="breed-list">'+breeds.map(b=>'<option value="'+esc(b)+'">').join('')+'</datalist>':'');
 }
-function photoForm(kind,id,label){const inputId='photo-'+kind+'-'+id;return '<form class="photo-form" data-kind="'+kind+'" data-id="'+id+'"><input class="photo-input" id="'+inputId+'" aria-label="'+label+'" name="photo" type="file" accept="image/jpeg,image/png,image/webp" required '+(!config.photosEnabled?'disabled':'')+'><label class="photo-picker" for="'+inputId+'"><span class="photo-picker-icon" aria-hidden="true">＋</span><span><b>Elegir foto</b><small>JPEG, PNG o WebP · Máximo 8 MB</small></span></label><div class="photo-preview" hidden><img alt="Vista previa de la foto elegida"><span class="photo-file-name"></span><button class="photo-clear" type="button" data-action="clear-photo">Cambiar</button></div><button class="primary photo-submit" type="submit" disabled '+(!config.photosEnabled?'disabled':'')+'>Guardar foto</button><p class="photo-status notice" role="status">'+(!config.photosEnabled?'Falta configurar el servicio de fotografías.':'')+'</p></form>';}
+function memoryCard(m,compact=false){
+ const age=ageLabel(state.pet.birth_date,m.event_date);
+ return '<article class="memory-card'+(compact?' compact':'')+'">'
+  +(m.photo?'<img class="memory-photo" src="'+esc(m.photo)+'" alt="Foto: '+esc(m.title)+'" loading="lazy">':'')
+  +'<div class="memory-body"><p class="memory-date">'+esc(formatDate(m.event_date))+(age?' · tenía '+esc(age):'')+'</p><h3>'+esc(m.title)+'</h3>'+(m.note&&!compact?'<p class="memory-note">'+esc(m.note)+'</p>':'')+'</div>'
+  +(compact?'':'<button class="card-action" data-action="edit-memory" data-id="'+m.id+'" aria-label="Editar el recuerdo '+esc(m.title)+'">'+icon('edit')+'Editar</button>')+'</article>';
+}
 function home(){
- const p=state.pet;
+ const p=state.pet,kind=p.breed||SPECIES[p.species];
  const due=state.vaccinations.find(v=>['OVERDUE','DUE'].includes(vaccineReminder(v.next_due_on).kind));
- const reminder=due?'<button class="vaccine-alert" data-tab="health"><span>✚</span><div><strong>'+esc(due.vaccine_name)+'</strong><small>'+esc(vaccineReminder(due.next_due_on).label)+' · Revisa su cartilla</small></div><b>Ver salud →</b></button>':'';
- return '<div class="home-heading"><div>'+title('SU VIDA, CONTIGO','El mundo de '+esc(p.name)+'.')+'</div><button class="round-btn" data-action="edit" aria-label="Editar mascota">✎</button></div><section class="pet-hero"><div class="pet-details"><span class="private-pill">Tu compañero</span><h2>'+esc(p.name)+'</h2><p>'+esc(p.breed||({DOG:'Perro',CAT:'Gato',OTHER:'Mascota'}[p.species]))+'</p><span class="age-chip">'+esc(ageLabel(p.birth_date))+(p.estimated?' · aprox.':'')+'</span></div><img class="'+(p.photo?'pet-photo':'')+'" src="'+esc(p.photo||'/dog.svg')+'" alt="'+esc(p.photo?'Foto de '+p.name:'Ilustración provisional')+'"></section><div class="stats"><div><strong>'+state.memories.length+'</strong><span>recuerdos</span></div><div><strong>'+esc(p.weight?p.weight+' kg':'—')+'</strong><span>peso registrado</span></div><div><strong>♡</strong><span>vuestro espacio</span></div></div>'+reminder+'<details class="photo-details"><summary>'+esc(p.photo_path?'Cambiar su fotografía':'Añadir su fotografía')+'</summary>'+photoForm('pet',p.id,p.photo_path?'Cambiar su fotografía':'Añadir su fotografía')+'</details><div class="journal-invite"><div><h3>¿Qué hizo especial el día de hoy?</h3><button class="inline-link" data-action="new-memory">Guardar un recuerdo →</button></div></div>';
+ const latest=state.memories.slice(0,2);
+ return '<h1 class="visually-hidden" tabindex="-1">Inicio de '+esc(p.name)+'</h1>'+alerts()
+  +'<section class="pet-hero"><div class="pet-details"><h2>'+esc(p.name)+'</h2><p>'+esc(kind)+'</p><span class="age-chip">'+esc(ageLabel(p.birth_date))+(p.estimated?' aprox.':'')+'</span></div>'
+  +'<img class="'+(p.photo?'pet-photo':'pet-illustration')+'" src="'+esc(p.photo||'/dog.svg')+'" alt="'+(p.photo?'Foto de '+esc(p.name):'')+'">'
+  +'<button class="hero-edit" data-action="edit-pet">'+icon('edit')+(p.photo?'Editar':'Añadir foto')+'</button></section>'
+  +(due?'<button class="vaccine-alert" data-tab="health"><span class="alert-icon">'+icon('health')+'</span><span><strong>Vacuna: '+esc(due.vaccine_name)+'</strong><small>'+esc(vaccineReminder(due.next_due_on).label)+'</small></span><b>Ver</b></button>':'')
+  +'<button class="primary big" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button>'
+  +'<div class="stats"><div><strong>'+state.memories.length+'</strong><span>'+(state.memories.length===1?'recuerdo guardado':'recuerdos guardados')+'</span></div><div><strong>'+esc(formatWeight(p.weight)||'—')+'</strong><span>'+(p.weight?'último peso':'peso sin anotar')+'</span></div></div>'
+  +(latest.length?'<section class="home-section"><div class="section-head"><h2>Últimos recuerdos</h2><button class="text-button" data-tab="diary">Ver todos</button></div>'+latest.map(m=>memoryCard(m,true)).join('')+'</section>'
+   :'<section class="empty"><h2>Su diario está vacío</h2><p>Empieza por un momento que no quieras olvidar.</p><button class="secondary" data-action="new-memory" data-title="El día que llegó a casa">El día que llegó a casa</button></section>');
 }
 function diary(){
- return title('LOS DÍAS QUE SE QUEDAN','Vuestro diario.','Los recuerdos de '+esc(state.pet.name)+', solo para ti.')+'<button class="primary" data-action="new-memory">Añadir recuerdo ↗</button>'+(state.memories.length?'<div class="timeline">'+state.memories.map(m=>'<article><p class="eyebrow accent">'+esc(m.event_date)+'</p><h2>'+esc(m.title)+'</h2>'+(m.photo?'<img class="memory-photo" src="'+esc(m.photo)+'" alt="'+esc(m.title)+'" loading="lazy">':m.photo_path?'<p class="notice">La foto no está disponible ahora. Actualiza para reintentar.</p>':'')+'<p>'+esc(m.note)+'</p><span class="private-label">Privado · '+esc(ageLabel(state.pet.birth_date,m.event_date))+'</span><details><summary>'+(m.photo_path?'Cambiar fotografía':'Añadir fotografía')+'</summary>'+photoForm('memory',m.id,'Foto del recuerdo')+'</details></article>').join('')+'</div>':'<div class="empty"><h2>Aquí empieza su historia.</h2><p>Guarda vuestro primer momento juntos.</p></div>');
+ if(!state.memories.length)return heading('Diario','Aquí verás los recuerdos de '+esc(state.pet.name)+', del más reciente al más antiguo.')+alerts()+'<section class="empty"><h2>Todavía no hay recuerdos</h2><p>Guarda el primero: una foto, una fecha y unas palabras.</p><button class="primary" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button></section>';
+ let month='';
+ const list=state.memories.map(m=>{
+  const current=formatDate(m.event_date,'month'),head=current!==month?'<h2 class="month-heading">'+esc(current[0].toUpperCase()+current.slice(1))+'</h2>':'';
+  month=current;return head+memoryCard(m);
+ }).join('');
+ return heading('Diario')+alerts()+'<button class="primary" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button><div class="timeline">'+list+'</div>';
 }
-function memoryForm(){return back('home')+title('UN MOMENTO VUESTRO','Que no se olvide.','Primero guardaremos el recuerdo. Después podrás añadir su fotografía.')+'<form id="memory">'+field('title','Título','text','','required maxlength="100"')+field('date','Fecha','date',today(),'required min="'+state.pet.birth_date+'" max="'+today()+'"')+'<label class="field"><span>Lo que quieres recordar</span><textarea name="note" rows="4" maxlength="1000"></textarea></label>'+alerts()+submit('Guardar recuerdo')+'</form>';}
+function memoryForm(){
+ const m=state.memoryEditing;
+ return backButton()+heading(m?'Editar recuerdo':'Nuevo recuerdo')+'<form id="memory" novalidate>'
+  +field('title','¿Qué pasó?','text',m?.title||state.memoryTitle||'','required maxlength="100" autocapitalize="sentences"','Por ejemplo: «Su primer paseo por la playa».')
+  +field('date','¿Cuándo fue?','date',m?.event_date||today(),'required min="'+state.pet.birth_date+'" max="'+today()+'"')
+  +textarea('note','Cuéntalo con tus palabras (opcional)',m?.note||'','maxlength="1000"')
+  +photoField(m?.photo||'','memory',m?.id)+alerts()+submit(m?'Guardar cambios':'Guardar recuerdo')+'</form>'
+  +(m?'<div class="danger-zone"><button class="text-button danger" data-action="delete-memory">Eliminar este recuerdo</button></div>':'');
+}
 function health(){
  const vaccines=state.vaccinations;
- return title('CUIDAMOS SU SALUD','Vacunas de '+esc(state.pet.name)+'.','Registra su historial y consulta las próximas dosis.')+'<button class="primary" data-action="new-vaccine">Añadir vacuna ↗</button>'+(vaccines.length?'<div class="vaccine-list">'+vaccines.map(v=>{const status=vaccineReminder(v.next_due_on);return '<article class="vaccine-card"><div><p class="eyebrow accent">'+esc(v.administered_on)+'</p><h2>'+esc(v.vaccine_name)+'</h2>'+(v.next_due_on?'<p class="vaccine-date">Próxima dosis: '+esc(v.next_due_on)+'</p>':'<p class="vaccine-date">Sin próxima dosis registrada</p>')+(v.notes?'<p class="vaccine-note">'+esc(v.notes)+'</p>':'')+'</div><div class="vaccine-actions">'+(status.kind!=='NONE'?'<span class="vaccine-status '+status.kind.toLowerCase()+'">'+esc(status.label)+'</span>':'')+'<button class="text-button" data-action="edit-vaccine" data-vaccine="'+v.id+'">Editar</button><button class="text-button danger" data-action="delete-vaccine" data-vaccine="'+v.id+'">Eliminar</button></div></article>';}).join('')+'</div>':'<div class="empty"><h2>Su cartilla empieza aquí.</h2><p>Registra la primera vacuna cuando la tengas a mano.</p></div>');
+ return heading('Salud','Las vacunas de '+esc(state.pet.name)+' y cuándo le toca la siguiente.')+alerts()+'<button class="primary" data-action="new-vaccine">'+icon('plus')+'Añadir vacuna</button>'
+  +(vaccines.length?'<div class="vaccine-list">'+vaccines.map(v=>{
+   const status=vaccineReminder(v.next_due_on);
+   return '<article class="vaccine-card">'+(status.kind!=='NONE'?'<span class="vaccine-status '+status.kind.toLowerCase()+'">'+esc(status.label)+'</span>':'')
+    +'<h3>'+esc(v.vaccine_name)+'</h3><dl><div><dt>Puesta el</dt><dd>'+esc(formatDate(v.administered_on))+'</dd></div><div><dt>Próxima dosis</dt><dd>'+(v.next_due_on?esc(formatDate(v.next_due_on)):'Sin fecha anotada')+'</dd></div></dl>'
+    +(v.notes?'<p class="vaccine-note">'+esc(v.notes)+'</p>':'')
+    +'<div class="card-actions"><button class="card-action" data-action="edit-vaccine" data-id="'+v.id+'" aria-label="Editar la vacuna '+esc(v.vaccine_name)+'">'+icon('edit')+'Editar</button><button class="card-action danger" data-action="delete-vaccine" data-id="'+v.id+'" aria-label="Eliminar la vacuna '+esc(v.vaccine_name)+'">Eliminar</button></div></article>';
+  }).join('')+'</div>':'<section class="empty"><h2>Todavía no hay vacunas</h2><p>Anota la primera cuando tengas su cartilla a mano.</p></section>');
 }
 function vaccineForm(){
  const v=state.vaccineEditing;
- return back('home')+title('SU CARTILLA',v?'Edita esta vacuna.':'Añade una vacuna.','Guarda solo datos confirmados por su veterinario o su cartilla.')+'<form id="vaccine">'+field('vaccineName','Nombre de la vacuna','text',v?.vaccine_name||'','required maxlength="100"')+field('administeredOn','Fecha de aplicación','date',v?.administered_on||today(),'required min="'+state.pet.birth_date+'" max="'+today()+'"')+field('nextDueOn','Próxima dosis (opcional)','date',v?.next_due_on||'','min="'+state.pet.birth_date+'"')+'<label class="field"><span>Notas (opcional)</span><textarea name="notes" rows="4" maxlength="1000">'+esc(v?.notes||'')+'</textarea></label>'+alerts()+submit(v?'Guardar cambios':'Guardar vacuna')+'</form>';
+ return backButton()+heading(v?'Editar vacuna':'Nueva vacuna','Copia los datos de su cartilla o de lo que te indicó el veterinario.')+'<form id="vaccine" novalidate>'
+  +field('vaccineName','Nombre de la vacuna','text',v?.vaccine_name||'','required maxlength="100" autocapitalize="sentences"','Por ejemplo: «Rabia».')
+  +field('administeredOn','¿Cuándo se la pusieron?','date',v?.administered_on||today(),'required min="'+state.pet.birth_date+'" max="'+today()+'"')
+  +field('nextDueOn','¿Cuándo le toca la siguiente? (opcional)','date',v?.next_due_on||'','min="'+state.pet.birth_date+'"','Te avisaremos en Inicio cuando falten 30 días.')
+  +textarea('notes','Notas (opcional)',v?.notes||'','maxlength="1000"')+alerts()+submit(v?'Guardar cambios':'Guardar vacuna')+'</form>';
 }
-function settings(){return title('A TU MANERA','Tu espacio.')+'<div class="settings-row"><span>Cuenta</span><strong>'+esc(state.user.email)+'</strong></div><p class="info-note">Tus datos se guardan en tu cuenta. Las fotos son privadas. Cerrar sesión elimina los datos de la pantalla, pero conserva tus recuerdos en la base de datos.</p><button class="secondary" data-action="export">Exportar mis datos</button><button class="secondary" data-action="logout">Cerrar sesión en todos mis dispositivos</button><p class="fine">Beta privada. Fotos HEIC, suscripciones, notificaciones y aplicaciones nativas aún no incluidas.</p>';}
+function profile(){
+ const support=config.supportEmail?'<a class="row-link" href="mailto:'+esc(config.supportEmail)+'">Escribir a soporte<span>'+esc(config.supportEmail)+'</span></a>':'';
+ return heading('Perfil')+alerts()
+  +'<section class="settings-group"><h2>Tus mascotas</h2>'+state.pets.map(p=>'<button class="row-link" data-action="edit-pet" data-id="'+p.id+'">'+esc(p.name)+'<span>Editar</span></button>').join('')+'<button class="row-link" data-action="new-pet">Añadir otra mascota<span>+</span></button></section>'
+  +'<section class="settings-group"><h2>Tu cuenta</h2><p class="row-text">Correo<span>'+esc(state.user.email)+'</span></p><button class="row-link" data-action="logout">Cerrar sesión</button><button class="row-link" data-action="logout-everywhere">Cerrar sesión en todos mis dispositivos</button></section>'
+  +'<section class="settings-group"><h2>Tus datos</h2><button class="row-link" data-action="export">Descargar una copia de mis datos</button><p class="field-hint">Tus recuerdos y fotos son privados: solo se ven con tu cuenta.</p></section>'
+  +'<section class="settings-group"><h2>Ayuda</h2><a class="row-link" href="/ayuda" target="_blank" rel="noopener">Preguntas frecuentes</a>'+support+'<a class="row-link" href="/privacidad" target="_blank" rel="noopener">Política de privacidad</a><a class="row-link" href="/terminos" target="_blank" rel="noopener">Términos de uso</a></section>'
+  +'<div class="danger-zone"><button class="text-button danger" data-screen="delete-account">Eliminar mi cuenta</button></div>';
+}
+function deleteAccount(){
+ return backButton()+heading('Eliminar mi cuenta','Se borrarán para siempre tu cuenta, tus mascotas, sus recuerdos, sus vacunas y todas las fotos. No se puede deshacer.')
+  +'<p class="info-note">Si quieres conservar algo, vuelve a Perfil y descarga antes una copia de tus datos.</p><form id="delete-account" novalidate>'
+  +password('password','Escribe tu contraseña para confirmar')+'<label class="check"><input type="checkbox" name="understood" required><span>Entiendo que se borrará todo y no se puede recuperar.</span></label>'+alerts()
+  +'<button class="primary danger-button" type="submit" data-label="Eliminar mi cuenta para siempre">Eliminar mi cuenta para siempre</button></form>';
+}
 function shell(content){
- return '<div class="product-shell"><header class="product-header">'+brand+'<span class="demo-badge">BETA</span></header><main class="product-main">'+(state.pets.length&&state.screen==='home'?'<label class="field pet-selector"><span>Tu mascota</span><select id="pet-selector">'+state.pets.map(p=>'<option value="'+p.id+'" '+(p.id===state.pet?.id?'selected':'')+'>'+esc(p.name)+'</option>').join('')+'</select></label><button class="text-button" data-action="new-pet">Añadir otra mascota</button>':'')+content+(state.screen==='home'?alerts():'')+'</main>'+(state.screen==='home'?'<nav class="bottom-nav" aria-label="Navegación">'+[['home','⌂','Mascota'],['diary','▤','Diario'],['health','✚','Salud'],['settings','☷','Ajustes']].map(([tab,icon,label])=>'<button data-tab="'+tab+'" '+(state.tab===tab?'aria-current="page"':'')+'><span aria-hidden="true">'+icon+'</span>'+label+'</button>').join('')+'</nav>':'')+'</div>';
+ const main=state.screen==='home';
+ const nav=[['home','home','Inicio'],['diary','diary','Diario'],null,['health','health','Salud'],['profile','profile','Perfil']];
+ return '<div class="product-shell"><header class="product-header">'+brand
+  +(state.pets.length>1&&main?'<label class="pet-switch"><span class="visually-hidden">Cambiar de mascota</span><select id="pet-selector">'+state.pets.map(p=>'<option value="'+p.id+'" '+(p.id===state.pet?.id?'selected':'')+'>'+esc(p.name)+'</option>').join('')+'</select></label>':'')
+  +'</header><main class="product-main'+(main?'':' form-main')+'">'+content+'</main>'
+  +(main?'<nav class="bottom-nav" aria-label="Secciones">'+nav.map(item=>item?'<button data-tab="'+item[0]+'" '+(state.tab===item[0]?'aria-current="page"':'')+'>'+icon(item[1])+'<span>'+item[2]+'</span></button>':'<button class="nav-add" data-action="new-memory" aria-label="Guardar un recuerdo">'+icon('plus')+'</button>').join('')+'</nav>':'')+'</div>';
 }
 function render(){
- if(state.screen==='setup'){app.innerHTML=setup();return;}
- if(state.screen==='loading'){app.innerHTML=authLayout(title('UN MOMENTO','Preparando su espacio…'));return;}
- if(state.screen==='load-error'){app.innerHTML=authLayout(title('VOLVAMOS A INTENTARLO','No pudimos cargar tus datos.')+alerts()+'<button class="primary" data-action="refresh">Reintentar</button><button class="secondary" data-action="logout">Cerrar sesión</button>');return;}
- const content=state.screen==='onboarding'?petForm():state.screen==='memory'?memoryForm():state.screen==='vaccine'?vaccineForm():state.screen==='home'?({home,diary,health,settings}[state.tab])():null;
- app.innerHTML=content?shell(content):auth();
+ const s=state.screen;
+ if(s==='setup')app.innerHTML=statusScreen('Falta configurar Pawco','El servidor todavía no está conectado a Supabase. Revisa el archivo CONFIGURAR.md.','<button class="primary" data-action="reload">Comprobar de nuevo</button>');
+ else if(s==='offline')app.innerHTML=statusScreen('Sin conexión','No pudimos conectar con Pawco. Revisa tu conexión a internet e inténtalo de nuevo.','<button class="primary" data-action="reload">Reintentar</button>');
+ else if(s==='loading')app.innerHTML=authLayout('<p class="loading" role="status">Cargando…</p>',false);
+ else if(s==='load-error')app.innerHTML=statusScreen('No pudimos cargar tus datos','Revisa tu conexión e inténtalo de nuevo.','<button class="primary" data-action="refresh">Reintentar</button><button class="secondary" data-action="logout">Cerrar sesión</button>');
+ else{
+  const content=s==='pet-form'?petForm():s==='memory-form'?memoryForm():s==='vaccine-form'?vaccineForm():s==='delete-account'?deleteAccount():s==='home'?({home,diary,health,profile}[state.tab])():null;
+  app.innerHTML=content?shell(content):auth();
+ }
+ syncBirthFields();
  document.querySelector('h1')?.focus({preventScroll:true});
 }
-function showError(error,text){state.error=text||message(error);const e=document.querySelector('#error');if(e){e.textContent=state.error;e.hidden=false;}else render();}
-function go(screen){state.error='';state.notice='';state.screen=screen;render();window.scrollTo(0,0);}
-function clearPrivate(){state.user=null;state.pets=[];state.pet=null;state.memories=[];state.vaccinations=[];state.email='';state.recovery=false;}
-async function load(){
- const user=await api.user();if(!user){clearPrivate();go('login');return;}
- state.user=user;state.screen='loading';render();
+
+/* ---------- Navegación (el botón Atrás del móvil funciona dentro de la app) ---------- */
+function go(screen,{tab,replace=false,notice=''}={}){
+ state.error='';state.notice=notice;state.screen=screen;if(tab)state.tab=tab;
+ const depth=(history.state?.depth||0)+(replace?0:1);
+ history[replace?'replaceState':'pushState']({screen,tab:state.tab,depth},'');
+ render();window.scrollTo(0,0);
+}
+function goBack(){if((history.state?.depth||0)>0)history.back();else go(state.user&&state.pet?'home':'welcome',{replace:true});}
+window.addEventListener('popstate',event=>{
+ // Con un aviso abierto o una operación en curso, Atrás solo cierra el aviso: se restaura la entrada para no desalinear el historial.
+ const dialog=document.querySelector('dialog[open]');
+ if(dialog||state.busy||state.recovery||['loading','setup','offline','load-error'].includes(state.screen)){
+  dialog?.close('cancel');history.pushState({screen:state.screen,tab:state.tab,depth:(event.state?.depth||0)+1},'');return;
+ }
+ const entry=event.state||{};state.error='';state.notice='';
+ if(state.user){
+  if(!state.pet){state.screen='pet-form';}
+  else{state.screen='home';state.tab=TABS.includes(entry.tab)?entry.tab:'home';}
+ }else state.screen=AUTH_SCREENS.includes(entry.screen)&&(state.email||!['confirm','recovery-sent'].includes(entry.screen))?entry.screen:'welcome';
+ render();window.scrollTo(0,0);
+});
+// Sustituye a window.confirm: texto claro, botones grandes y funciona igual en la app híbrida.
+function confirmDialog({title,body,confirmLabel,danger=false}){
+ return new Promise(resolve=>{
+  const dialog=document.createElement('dialog');dialog.className='confirm-dialog';
+  dialog.innerHTML='<h2>'+esc(title)+'</h2><p>'+esc(body)+'</p><div class="dialog-actions"><button class="secondary" value="cancel">Cancelar</button><button class="primary'+(danger?' danger-button':'')+'" value="ok">'+esc(confirmLabel)+'</button></div>';
+  dialog.addEventListener('click',event=>{const b=event.target.closest('button');if(b)dialog.close(b.value);});
+  dialog.addEventListener('close',()=>{dialog.remove();resolve(dialog.returnValue==='ok');});
+  document.body.append(dialog);dialog.showModal();
+ });
+}
+function showError(error,text){state.error=text||message(error);const e=document.querySelector('#error');if(e){e.textContent=state.error;e.hidden=false;e.scrollIntoView({block:'nearest'});}else render();}
+function clearPrivate(){Object.assign(state,{user:null,pets:[],pet:null,memories:[],vaccinations:[],email:'',recovery:false,petEditing:null,memoryEditing:null,vaccineEditing:null});}
+function sessionEnded(){clearPrivate();go('login',{replace:true,notice:'Tu sesión terminó. Inicia sesión para continuar.'});}
+
+/* ---------- Datos ---------- */
+async function load({silent=false}={}){
+ const user=await api.user();if(!user){clearPrivate();go('login',{replace:true});return;}
+ state.user=user;if(!silent){state.screen='loading';render();}
  try{
   const pets=await api.pets();
-  // Do not restore data if sign-out occurred while the request was in flight.
+  // No restaurar datos si la sesión se cerró mientras la petición estaba en curso.
   if(!state.user||state.user.id!==user.id)return;
   state.pets=pets;
-  if(!pets.length){state.editing=false;state.petRequestId=crypto.randomUUID();go('onboarding');return;}
+  if(!pets.length){state.pet=null;state.petEditing=null;state.petRequestId=crypto.randomUUID();go('pet-form',{replace:true});return;}
   state.pet=pets.find(p=>p.id===state.pet?.id)||pets[0];
   await loadPet();
- }catch(e){state.screen='load-error';state.error=message(e);render();}
+ }catch(e){if(isUnauthenticated(e)){sessionEnded();return;}state.screen='load-error';state.error=message(e);render();}
 }
-async function loadPet(){
+async function loadPet({notice='',tab}={}){
  const userId=state.user?.id,pet=state.pet;
  if(!pet)return;
- const [memories,vaccinations,photo]=await Promise.all([api.memories(pet.id),api.vaccinations(pet.id),api.signedPhoto(pet.photo_path)]);
- const enriched=await Promise.all(memories.map(async m=>({...m,photo:await api.signedPhoto(m.photo_path)})));
+ const [memories,vaccinations]=await Promise.all([api.memories(pet.id),api.vaccinations(pet.id)]);
+ const urls=await api.signedPhotos([pet.photo_path,...memories.map(m=>m.photo_path)]);
  if(state.user?.id!==userId||state.pet?.id!==pet.id)return;
- state.pet={...pet,photo};state.memories=enriched;state.vaccinations=vaccinations;state.screen='home';state.error='';render();
+ state.pet={...pet,photo:urls[pet.photo_path]||''};
+ state.memories=memories.map(m=>({...m,photo:urls[m.photo_path]||''}));
+ state.vaccinations=vaccinations;state.signedAt=Date.now();
+ go('home',{replace:true,notice,tab});
 }
+// Los enlaces privados de las fotos caducan: se renuevan al volver a la app tras un rato.
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState!=='visible'||!state.user||!state.pet||state.screen!=='home'||state.busy)return;
+ if(Date.now()-state.signedAt>45*60000)loadPet().catch(()=>{});
+});
 async function busy(form,work){
  if(state.busy)return;state.busy=true;form?.setAttribute('aria-busy','true');
- const controls=[...(form?.querySelectorAll('button')||[])];const old=controls.map(b=>b.disabled);controls.forEach(b=>b.disabled=true);
- try{await work();}catch(e){showError(e);}finally{state.busy=false;form?.removeAttribute('aria-busy');controls.forEach((b,i)=>b.disabled=old[i]);}
+ const controls=[...(form?.querySelectorAll('button')||[])],old=controls.map(b=>b.disabled);controls.forEach(b=>b.disabled=true);
+ const main=form?.querySelector('[type=submit]');if(main)main.textContent='Guardando…';
+ try{await work();}
+ catch(e){if(isUnauthenticated(e))sessionEnded();else showError(e);}
+ finally{
+  state.busy=false;
+  if(form?.isConnected){form.removeAttribute('aria-busy');controls.forEach((b,i)=>b.disabled=old[i]);if(main)main.textContent=main.dataset.label||'Guardar';}
+ }
 }
+
+/* ---------- Fotos ---------- */
+// Reduce la foto en el propio dispositivo: sube más rápido con mala cobertura y acepta fotos de iPhone (HEIC) donde el navegador sabe leerlas.
+async function preparePhoto(file){
+ try{
+  const bitmap=await createImageBitmap(file);
+  const scale=Math.min(1,2048/Math.max(bitmap.width,bitmap.height));
+  const canvas=document.createElement('canvas');canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);
+  const context=canvas.getContext('2d');context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(bitmap,0,0,canvas.width,canvas.height);
+  bitmap.close?.();
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.86));
+  if(blob)return blob;
+ }catch{/* se intenta con el archivo original */}
+ if(/^image\/(jpeg|png|webp)$/.test(file.type))return file;
+ throw Error('PHOTO_FORMAT');
+}
+function clearPhoto(){
+ const holder=document.querySelector('.photo-field');if(!holder)return;
+ const input=holder.querySelector('.photo-input'),preview=holder.querySelector('.photo-preview'),image=preview.querySelector('img');
+ if(image.dataset.objectUrl)URL.revokeObjectURL(image.dataset.objectUrl);
+ image.removeAttribute('src');delete image.dataset.objectUrl;input.value='';preview.hidden=true;holder.querySelector('.photo-file-name').textContent='';
+}
+function previewPhoto(input){
+ const holder=input.closest('.photo-field'),file=input.files?.[0];if(!holder)return;
+ if(!file){clearPhoto();return;}
+ const preview=holder.querySelector('.photo-preview'),image=preview.querySelector('img');
+ if(image.dataset.objectUrl)URL.revokeObjectURL(image.dataset.objectUrl);
+ const objectUrl=URL.createObjectURL(file);image.src=objectUrl;image.dataset.objectUrl=objectUrl;
+ holder.querySelector('.photo-file-name').textContent='Se guardará al pulsar «Guardar».';preview.hidden=false;
+}
+// Guarda la foto elegida después de guardar el registro. Devuelve un aviso si la foto falló pero lo demás se guardó.
+async function uploadChosenPhoto(form,kind,id){
+ const file=form.querySelector('.photo-input')?.files?.[0];
+ if(!file||!config.photosEnabled)return '';
+ try{await api.upload(kind,id,await preparePhoto(file));return '';}
+ catch(e){if(isUnauthenticated(e))throw e;return ' La foto no se pudo guardar: '+message(e);}
+}
+function syncBirthFields(){
+ const box=document.querySelector('#pet [name=estimated]');if(!box)return;
+ const exact=document.querySelector('[data-birth=exact]'),approx=document.querySelector('[data-birth=approx]');
+ // Al editar se conserva la fecha ya guardada; el modo "edad aproximada" solo aparece si no hay fecha escrita.
+ const useApprox=box.checked&&!exact.querySelector('input').value;
+ exact.hidden=useApprox;approx.hidden=!useApprox;
+}
+
+/* ---------- Eventos ---------- */
 app.addEventListener('submit',event=>{
  event.preventDefault();const form=event.target,data=new FormData(form);
+ if(!form.checkValidity()){
+  const invalid=form.querySelector(':invalid');
+  const label=invalid?.closest('.field')?.querySelector('.field-label')?.textContent;
+  showError(null,invalid?.type==='checkbox'?'Marca la casilla para continuar.':invalid?.type==='email'&&invalid.value?'Revisa el correo: parece incompleto.':invalid?.validity.tooShort?'La contraseña debe tener al menos 10 caracteres.':label?'Completa el campo «'+label+'».':'Revisa los campos marcados.');
+  invalid?.focus();return;
+ }
  busy(form,async()=>{
-  if(form.classList.contains('photo-form')){
-   const status=form.querySelector('.photo-status');status.textContent='Procesando y guardando foto…';
-   try{await api.upload(form.dataset.kind,form.dataset.id,data.get('photo'));await load();state.notice='Fotografía guardada.';render();}
-   catch(e){
-    if(isUnauthenticated(e)){clearPrivate();go('login');state.notice='Tu sesión terminó por seguridad. Inicia sesión para continuar.';render();return;}
-    status.textContent=message(e);status.setAttribute('role','alert');
-   }
-   return;
-  }
   const email=String(data.get('email')||'').trim().toLowerCase();
-  if(form.id==='login'){state.email=email;try{await api.login(email,String(data.get('password')));}catch{showError(null,'No se pudo iniciar sesión. Revisa tus datos, confirma tu correo e inténtalo de nuevo.');return;}form.reset();await load();}
-  if(form.id==='register'){
-   state.email=email;await api.register(email,String(data.get('password')));form.reset();state.purpose='signup';state.lastSend=Date.now();go('confirm');
+  if(form.id==='login'){
+   state.email=email;
+   try{await api.login(email,String(data.get('password')));}
+   catch{showError(null,'No pudimos iniciar sesión. Revisa el correo y la contraseña. Si acabas de crear la cuenta, confirma primero tu correo.');return;}
+   form.reset();await load();
   }
+  if(form.id==='register'){state.email=email;await api.register(email,String(data.get('password')));form.reset();state.purpose='signup';state.lastSend=Date.now();go('confirm');}
   if(form.id==='forgot'){state.email=email;await api.recover(email);state.purpose='recovery';state.lastSend=Date.now();go('recovery-sent');}
   if(form.id==='reset'){
-   if(!state.recovery){showError(null,'Verifica primero tu código de recuperación.');return;}
-   if(data.get('password')!==data.get('confirm')){showError(null,'Las contraseñas no coinciden.');return;}
-   await api.reset(String(data.get('password')));form.reset();clearPrivate();go('login');state.notice='Contraseña actualizada. Inicia sesión de nuevo.';render();
+   if(!state.recovery){showError(null,'Abre primero el enlace de recuperación que te enviamos por correo.');return;}
+   if(data.get('password')!==data.get('confirm')){showError(null,'Las dos contraseñas no coinciden.');return;}
+   await api.reset(String(data.get('password')));form.reset();clearPrivate();go('login',{replace:true,notice:'Contraseña cambiada. Ya puedes iniciar sesión.'});
   }
   if(form.id==='pet'){
-   const p=Object.fromEntries(data);p.estimated=data.has('estimated');if(p.breed===BREED_OTHER)p.breed=String(p.customBreed||'').trim();delete p.customBreed;const error=petError(p);if(error){showError(null,error);return;}
-   const record=await api.savePet(p,state.petRequestId,state.editing);state.pet=record;state.tab='home';await load();
+   const p=Object.fromEntries(data);delete p.photo;p.estimated=data.has('estimated');p.breed=String(p.breed||'').trim();p.weight=String(p.weight||'').trim().replace(',','.');
+   if(!p.birthDate&&p.estimated){p.birthDate=birthFromAge(p.ageYears,p.ageMonths);if(!p.birthDate){showError(null,'Indica su edad aproximada en años o en meses.');return;}}
+   const error=petError(p);if(error){showError(null,error);return;}
+   const editing=Boolean(state.petEditing),record=await api.savePet(p,state.petRequestId,editing);
+   const warning=await uploadChosenPhoto(form,'pet',record.id);
+   state.pet=record;state.petEditing=null;state.tab='home';
+   await load({silent:true});
+   if(state.screen==='home'){state.notice=(editing?'Cambios guardados.':'¡Listo! '+record.name+' ya tiene su espacio.')+warning;render();}
   }
   if(form.id==='memory'){
-   const m=Object.fromEntries(data);if(!m.title.trim()){showError(null,'Escribe un título.');return;}
-   await api.saveMemory({...m,petId:state.pet.id},state.memoryRequestId);state.tab='diary';await loadPet();state.notice='Recuerdo guardado. Puedes añadirle una fotografía.';render();
+   const m=Object.fromEntries(data);if(!m.title.trim()){showError(null,'Escribe qué pasó.');return;}
+   const editing=Boolean(state.memoryEditing),record=await api.saveMemory({...m,petId:state.pet.id},state.memoryRequestId,editing);
+   const warning=await uploadChosenPhoto(form,'memory',record.id);
+   state.memoryEditing=null;state.memoryTitle='';
+   await loadPet({notice:(editing?'Cambios guardados.':'Recuerdo guardado.')+warning,tab:'diary'});
   }
   if(form.id==='vaccine'){
    const v=Object.fromEntries(data),error=vaccineError(v,state.pet.birth_date);if(error){showError(null,error);return;}
-   await api.saveVaccination({...v,petId:state.pet.id},state.vaccineRequestId,Boolean(state.vaccineEditing));state.vaccineEditing=null;state.tab='health';await loadPet();state.notice='Vacuna guardada.';render();
+   await api.saveVaccination({...v,petId:state.pet.id},state.vaccineRequestId,Boolean(state.vaccineEditing));state.vaccineEditing=null;
+   await loadPet({notice:'Vacuna guardada.',tab:'health'});
+  }
+  if(form.id==='delete-account'){
+   const ok=await confirmDialog({title:'¿Eliminar tu cuenta?',body:'Se borrará todo para siempre. Esta acción no se puede deshacer.',confirmLabel:'Sí, eliminar',danger:true});
+   if(!ok)return;
+   await api.deleteAccount(state.user.email,String(data.get('password')));
+   clearPrivate();go('welcome',{replace:true,notice:'Tu cuenta y todos tus datos se han eliminado.'});
   }
  });
 });
 app.addEventListener('click',event=>{
  const b=event.target.closest('button');if(!b||state.busy)return;
- if(b.dataset.show){const input=document.querySelector('[name="'+b.dataset.show+'"]');input.type=input.type==='password'?'text':'password';b.textContent=input.type==='password'?'Mostrar contraseña':'Ocultar contraseña';return;}
+ if(b.dataset.show){const input=document.querySelector('[name="'+b.dataset.show+'"]');input.type=input.type==='password'?'text':'password';b.textContent=input.type==='password'?'Mostrar':'Ocultar';return;}
  if(b.dataset.screen){go(b.dataset.screen);return;}
- if(b.dataset.tab){state.tab=b.dataset.tab;go('home');return;}
+ if(b.dataset.tab){const fromHome=state.screen==='home'&&state.tab==='home';go('home',{tab:b.dataset.tab,replace:!fromHome});return;}
+ const action=b.dataset.action;if(!action)return;
+ const find=(list,what)=>{const item=list.find(x=>x.id===b.dataset.id);if(!item)showError(null,'No encontramos '+what+'. Puede que ya se haya eliminado.');return item;};
  busy(null,async()=>{
-  switch(b.dataset.action){
+  switch(action){
+   case 'back':goBack();break;
    case 'reload':location.reload();break;
-   case 'clear-photo':{const form=b.closest('.photo-form');if(form)clearPhoto(form);break;}
    case 'refresh':await load();break;
-   case 'logout':await api.logout();clearPrivate();go('login');break;
-   case 'resend':if(Date.now()-state.lastSend<60000){showError(null,'Espera un minuto antes de solicitar otro código.');return;}await api.resend(state.email,state.purpose);state.lastSend=Date.now();state.notice='Si la solicitud procede, recibirás un nuevo código.';state.error='';render();break;
-   case 'new-pet':state.editing=false;state.petRequestId=crypto.randomUUID();go('onboarding');break;
-   case 'edit':state.editing=true;state.petRequestId=state.pet.id;go('onboarding');break;
-   case 'cancel-pet':go('home');break;
-   case 'new-memory':state.memoryRequestId=crypto.randomUUID();go('memory');break;
-   case 'new-vaccine':state.vaccineEditing=null;state.vaccineRequestId=crypto.randomUUID();go('vaccine');break;
-   case 'edit-vaccine':{
-    const vaccine=state.vaccinations.find(v=>v.id===b.dataset.vaccine);if(!vaccine){showError(null,'No encontramos esa vacuna. Actualiza e inténtalo de nuevo.');return;}
-    state.vaccineEditing=vaccine;state.vaccineRequestId=vaccine.id;go('vaccine');break;
+   case 'clear-photo':clearPhoto();break;
+   case 'logout':await api.logout();clearPrivate();go('login',{replace:true});break;
+   case 'logout-everywhere':{
+    if(!await confirmDialog({title:'¿Cerrar sesión en todos tus dispositivos?',body:'Tendrás que iniciar sesión de nuevo en cada uno. Tus datos no se borran.',confirmLabel:'Cerrar sesión'}))return;
+    await api.logoutEverywhere();clearPrivate();go('login',{replace:true});break;
    }
+   case 'resend':
+    if(Date.now()-state.lastSend<60000){showError(null,'Espera un minuto antes de pedir otro correo.');return;}
+    await api.resend(state.email,state.purpose);state.lastSend=Date.now();state.notice='Correo enviado. Revisa también el correo no deseado.';state.error='';render();break;
+   case 'new-pet':state.petEditing=null;state.petRequestId=crypto.randomUUID();go('pet-form');break;
+   case 'edit-pet':{
+    const pet=b.dataset.id?find(state.pets,'esa mascota'):state.pet;if(!pet)return;
+    if(pet.id!==state.pet.id){state.pet=pet;await loadPet();}
+    state.petEditing=state.pet;state.petRequestId=state.pet.id;go('pet-form');break;
+   }
+   case 'delete-pet':{
+    const pet=state.petEditing;
+    if(!await confirmDialog({title:'¿Eliminar a '+pet.name+'?',body:'Se borrarán también sus recuerdos, sus vacunas y sus fotos. No se puede deshacer.',confirmLabel:'Sí, eliminar',danger:true}))return;
+    await api.deletePet(pet.id);state.pet=null;state.petEditing=null;state.tab='home';
+    await load({silent:true});if(state.screen==='home'){state.notice='Se eliminó a '+pet.name+'.';render();}
+    break;
+   }
+   case 'new-memory':state.memoryEditing=null;state.memoryTitle=b.dataset.title||'';state.memoryRequestId=crypto.randomUUID();go('memory-form');break;
+   case 'edit-memory':{const memory=find(state.memories,'ese recuerdo');if(!memory)return;state.memoryEditing=memory;state.memoryRequestId=memory.id;go('memory-form');break;}
+   case 'delete-memory':{
+    const memory=state.memoryEditing;
+    if(!await confirmDialog({title:'¿Eliminar este recuerdo?',body:'«'+memory.title+'» y su foto se borrarán para siempre.',confirmLabel:'Sí, eliminar',danger:true}))return;
+    await api.deleteMemory(memory.id);state.memoryEditing=null;await loadPet({notice:'Recuerdo eliminado.',tab:'diary'});break;
+   }
+   case 'remove-photo':{
+    const holder=b.closest('.photo-field');
+    if(!await confirmDialog({title:'¿Quitar esta foto?',body:'La foto se borrará. Podrás poner otra cuando quieras.',confirmLabel:'Quitar foto',danger:true}))return;
+    await api.removePhoto(holder.dataset.kind,holder.dataset.id);
+    if(holder.dataset.kind==='pet'){await load({silent:true});if(state.screen==='home'){state.notice='Foto quitada.';render();}}
+    else{state.memoryEditing=null;await loadPet({notice:'Foto quitada.',tab:'diary'});}
+    break;
+   }
+   case 'new-vaccine':state.vaccineEditing=null;state.vaccineRequestId=crypto.randomUUID();go('vaccine-form');break;
+   case 'edit-vaccine':{const vaccine=find(state.vaccinations,'esa vacuna');if(!vaccine)return;state.vaccineEditing=vaccine;state.vaccineRequestId=vaccine.id;go('vaccine-form');break;}
    case 'delete-vaccine':{
-    const vaccine=state.vaccinations.find(v=>v.id===b.dataset.vaccine);if(!vaccine){showError(null,'No encontramos esa vacuna. Actualiza e inténtalo de nuevo.');return;}
-    if(!window.confirm('¿Eliminar '+vaccine.vaccine_name+' de su cartilla?'))return;
-    await api.deleteVaccination(vaccine.id);await loadPet();state.notice='Vacuna eliminada.';render();break;
+    const vaccine=find(state.vaccinations,'esa vacuna');if(!vaccine)return;
+    if(!await confirmDialog({title:'¿Eliminar esta vacuna?',body:'«'+vaccine.vaccine_name+'» se quitará de su cartilla.',confirmLabel:'Sí, eliminar',danger:true}))return;
+    await api.deleteVaccination(vaccine.id);await loadPet({notice:'Vacuna eliminada.',tab:'health'});break;
    }
    case 'export':{
-    const pets=await api.pets();const items=await Promise.all(pets.map(async p=>({pet:p,memories:await api.memories(p.id)})));
-    const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,exportedAt:new Date().toISOString(),items},null,2)],{type:'application/json'}));
-    const a=document.createElement('a');a.href=url;a.download='paco-dejando-huella-datos-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);state.notice='Datos exportados. Las fotografías no se incluyen en este archivo JSON.';render();break;
+    const url=URL.createObjectURL(new Blob([JSON.stringify(await api.exportData(),null,2)],{type:'application/json'}));
+    const a=document.createElement('a');a.href=url;a.download='pawco-mis-datos-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    state.notice='Copia descargada con tus mascotas, recuerdos y vacunas. Las fotos no van dentro del archivo.';render();break;
    }
   }
  });
 });
-function photoSize(file){return file.size<1024*1024?Math.max(1,Math.round(file.size/1024))+' KB':(file.size/(1024*1024)).toFixed(1)+' MB';}
-function clearPhoto(form){
- const input=form.querySelector('.photo-input'),preview=form.querySelector('.photo-preview'),image=preview.querySelector('img'),name=form.querySelector('.photo-file-name'),submitButton=form.querySelector('.photo-submit'),status=form.querySelector('.photo-status');
- if(image.dataset.objectUrl)URL.revokeObjectURL(image.dataset.objectUrl);
- image.removeAttribute('src');delete image.dataset.objectUrl;input.value='';preview.hidden=true;name.textContent='';submitButton.disabled=true;if(config.photosEnabled)status.textContent='';
-}
-function previewPhoto(input){
- const form=input.closest('.photo-form'),file=input.files?.[0];if(!form)return;
- if(!file){clearPhoto(form);return;}
- const status=form.querySelector('.photo-status'),submitButton=form.querySelector('.photo-submit');
- if(file.size>8388608){clearPhoto(form);status.textContent='La fotografía supera los 8 MB. Elige otra imagen.';status.setAttribute('role','alert');return;}
- const preview=form.querySelector('.photo-preview'),image=preview.querySelector('img'),name=form.querySelector('.photo-file-name');
- if(image.dataset.objectUrl)URL.revokeObjectURL(image.dataset.objectUrl);
- const objectUrl=URL.createObjectURL(file);image.src=objectUrl;image.dataset.objectUrl=objectUrl;name.textContent=file.name+' · '+photoSize(file);preview.hidden=false;submitButton.disabled=false;status.textContent='Lista para guardar de forma privada.';status.removeAttribute('role');
-}
 app.addEventListener('change',event=>{
- if(event.target.id==='pet-selector'){const id=event.target.value;busy(null,async()=>{state.pet=state.pets.find(p=>p.id===id);await loadPet();});return;}
- if(event.target.name==='photo'){previewPhoto(event.target);return;}
- if(event.target.name==='species'){document.querySelector('#breed-field').innerHTML=breedField(event.target.value);return;}
- if(event.target.name==='breed'){
-  const custom=document.querySelector('[data-custom-breed]');if(!custom)return;
-  const enabled=event.target.value===BREED_OTHER;custom.hidden=!enabled;const input=custom.querySelector('input');input.required=enabled;if(!enabled)input.value='';
- }
+ const target=event.target;
+ if(target.id==='pet-selector'){const id=target.value;busy(null,async()=>{state.pet=state.pets.find(p=>p.id===id);await loadPet({tab:state.tab});});return;}
+ if(target.name==='photo'){previewPhoto(target);return;}
+ if(target.name==='species'){const current=document.querySelector('#pet [name=breed]')?.value||'';document.querySelector('#breed-field').innerHTML=breedField(target.value,current);return;}
+ if(target.name==='estimated'||target.name==='birthDate')syncBirthFields();
 });
-async function start(){
+
+/* ---------- Arranque ---------- */
+function authRedirectOrigin(fallback){
  try{
-  const response=await fetch('/api/config');if(!response.ok)throw Error();config=await response.json();
-  config.authRedirectTo=authRedirectOrigin(config.origin);
-  if(!config.configured){state.screen='setup';render();return;}
-  // This browser-only import keeps server credentials and the Node dependency out of the client bundle.
-  const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2.116.0');
+  const url=new URL(window.location.origin);
+  const local=['127.0.0.1','localhost','[::1]'].includes(url.hostname);
+  return url.protocol==='https:'||(url.protocol==='http:'&&local)?url.origin:fallback;
+ }catch{return fallback;}
+}
+async function start(){
+ history.replaceState({screen:'loading',tab:'home',depth:0},'');
+ try{
+  const response=await fetch(API_BASE+'/api/config');if(!response.ok)throw Error();config=await response.json();
+ }catch{
+  // Un fallo de red no es un problema de instalación: se ofrece reintentar, sin mensajes técnicos.
+  state.screen='offline';render();return;
+ }
+ if(!config.configured){state.screen='setup';render();return;}
+ try{
+  config.authRedirectTo=authRedirectOrigin(config.origin);config.apiBase=API_BASE;
   api=createBackend(config,null,createClient);
-  api.client.auth.onAuthStateChange(event=>{if(event==='PASSWORD_RECOVERY'){state.recovery=true;go('reset');}if(event==='SIGNED_OUT'){clearPrivate();go('login');}});
-  const user=await api.user();if(state.recovery)return;if(user)await load();else go('welcome');
- }catch{state.screen='setup';render();}
+  api.client.auth.onAuthStateChange(event=>{
+   if(event==='PASSWORD_RECOVERY'){state.recovery=true;go('reset',{replace:true});}
+   if(event==='SIGNED_OUT'&&state.user){clearPrivate();go('login',{replace:true});}
+  });
+  const user=await api.user();if(state.recovery)return;
+  if(user)await load();else go('welcome',{replace:true});
+ }catch{state.screen='offline';render();}
 }
 start();
-

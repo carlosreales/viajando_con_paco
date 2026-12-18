@@ -1,78 +1,212 @@
 import http from 'node:http';
-import {readFile} from 'node:fs/promises';
+import {readFile,stat} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {createClient} from '@supabase/supabase-js';
+import {createClient as supabaseClient} from '@supabase/supabase-js';
 import {configFrom,publicConfig} from './lib/config.mjs';
 import {PhotoError,normalizePhoto,readLimited,validId,MAX_FILE} from './lib/photos.mjs';
+
 const root=fileURLToPath(new URL('./dist',import.meta.url));
-export function createServer(config){
+const BUCKET='paco-photos';
+const TYPES={
+ '.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8',
+ '.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.ttf':'font/ttf','.woff2':'font/woff2',
+ '.webmanifest':'application/manifest+json; charset=utf-8','.txt':'text/plain; charset=utf-8'
+};
+// Direcciones legibles para las páginas públicas que exigen las tiendas de aplicaciones.
+const PAGES={'/':'index.html','/privacidad':'privacidad.html','/terminos':'terminos.html','/eliminar-cuenta':'eliminar-cuenta.html','/ayuda':'ayuda.html'};
+// Los archivos estables se guardan una semana; el resto se revalida con ETag en cada visita.
+const LONG_CACHE=new Set(['.ttf','.woff2','.png','.ico','.svg']);
+const TABLES={pet:'paco_pets',memory:'paco_memories'};
+
+class HttpError extends Error{constructor(status,code){super(code);this.status=status;this.code=code;}}
+const escapeHtml=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+export function createServer(config,deps={}){
+ const createClient=deps.createClient||supabaseClient;
  const opts={auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}};
  const admin=config.ready&&config.serviceKey?createClient(config.url,config.serviceKey,opts):null;
- const recent=new Map();let active=0;
+ const allowed=new Set(config.allowedOrigins||[config.origin]);
+ const secure=config.origin.startsWith('https:');
+ const uploads=new Map(),hits=new Map(),busyUsers=new Set();let active=0;
+
+ // Límite por ventana de un minuto. Se evalúa antes de consultar a Supabase para no amplificar tráfico.
+ function limited(store,key,max){
+  const now=Date.now();
+  for(const [k,times]of store)if(!times.some(t=>now-t<60000))store.delete(k);
+  const times=(store.get(key)||[]).filter(t=>now-t<60000);
+  if(times.length>=max)return true;
+  store.set(key,[...times,now]);return false;
+ }
+ async function authenticate(req){
+  const token=/^Bearer (.+)$/.exec(req.headers.authorization||'')?.[1];
+  if(!token||token.length>8192)throw new HttpError(401,'UNAUTHENTICATED');
+  const client=createClient(config.url,config.key,{...opts,global:{headers:{Authorization:'Bearer '+token}}});
+  const {data,error}=await client.auth.getUser(token);
+  if(error||!data?.user)throw new HttpError(401,'UNAUTHENTICATED');
+  return {user:data.user,client};
+ }
+ // La propiedad se comprueba con el cliente del usuario (RLS); el servicio solo actúa después.
+ async function ownedRecord(client,user,kind,id){
+  if(!validId(id)||!TABLES[kind])throw new HttpError(400,'INVALID_INPUT');
+  const {data,error}=await client.from(TABLES[kind]).select('*').eq('id',id).single();
+  if(error||!data||data.owner_id!==user.id)throw new HttpError(404,'NOT_FOUND');
+  return data;
+ }
+ async function removeFiles(paths){
+  const list=paths.filter(Boolean);
+  for(let i=0;i<list.length;i+=100){
+   const {error}=await admin.storage.from(BUCKET).remove(list.slice(i,i+100));
+   if(error)return false;
+  }
+  return true;
+ }
+ // Devuelve todas las fotos bajo un prefijo (usuario o usuario/mascota).
+ async function filesUnder(prefix,depth){
+  const found=[];
+  for(let offset=0;;offset+=1000){
+   const {data,error}=await admin.storage.from(BUCKET).list(prefix,{limit:1000,offset});
+   if(error)throw new HttpError(502,'STORAGE_UNAVAILABLE');
+   for(const item of data||[]){
+    const full=prefix+'/'+item.name;
+    if(item.id===null||item.metadata===null){if(depth>0)found.push(...await filesUnder(full,depth-1));}
+    else found.push(full);
+   }
+   if(!data||data.length<1000)break;
+  }
+  return found;
+ }
+
+ async function api(req,res,url,send){
+  const route=req.method+' '+url.pathname;
+  if(route==='GET /api/health')return send(200,{status:'ok'});
+  if(route==='GET /api/config')return send(200,publicConfig(config));
+  const known=['POST /api/photos','DELETE /api/photos','DELETE /api/memories','DELETE /api/pets','DELETE /api/account'];
+  const paths=['/api/health','/api/config','/api/photos','/api/memories','/api/pets','/api/account'];
+  if(!known.includes(route))return paths.includes(url.pathname)?send(405,{error:'METHOD_NOT_ALLOWED'}):send(404,{error:'NOT_FOUND'});
+  if(!admin)return send(503,{error:route==='POST /api/photos'?'PHOTOS_NOT_CONFIGURED':'SERVICE_NOT_CONFIGURED'});
+  if(!allowed.has(req.headers.origin))return send(403,{error:'ORIGIN_NOT_ALLOWED'});
+  const ip=String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket.remoteAddress||'unknown';
+  if(limited(hits,ip,120))return send(429,{error:'TRY_LATER'});
+  if(route==='POST /api/photos'&&Number(req.headers['content-length']||0)>MAX_FILE)return send(413,{error:'PHOTO_TOO_LARGE'});
+  const {user,client}=await authenticate(req);
+  const id=url.searchParams.get('id'),kind=url.searchParams.get('kind');
+
+  if(route==='POST /api/photos'){
+   const record=await ownedRecord(client,user,kind,id);
+   if(busyUsers.has(user.id)||active>=4||limited(uploads,user.id,10))return send(429,{error:'TRY_LATER'});
+   busyUsers.add(user.id);active++;
+   try{
+    const bytes=await normalizePhoto(await readLimited(req));
+    const petId=kind==='pet'?id:record.pet_id;
+    const photoPath=user.id+'/'+petId+'/'+randomUUID()+'.jpg';
+    const {error:uploadError}=await admin.storage.from(BUCKET).upload(photoPath,bytes,{contentType:'image/jpeg',upsert:false});
+    if(uploadError)return send(502,{error:'PHOTO_UPLOAD_FAILED'});
+    // El dueño ya fue autenticado y autorizado; la escritura de servicio se limita a ese mismo dueño.
+    const {data:updated,error:updateError}=await admin.from(TABLES[kind]).update({photo_path:photoPath}).eq('id',id).eq('owner_id',user.id).select('id').single();
+    if(updateError||!updated){await removeFiles([photoPath]);return send(502,{error:'PHOTO_LINK_FAILED'});}
+    if(record.photo_path&&!await removeFiles([record.photo_path]))console.warn('PHOTO_CLEANUP_PENDING');
+    return send(200,{photo_path:photoPath});
+   }finally{busyUsers.delete(user.id);active--;}
+  }
+
+  if(route==='DELETE /api/photos'){
+   const record=await ownedRecord(client,user,kind,id);
+   if(!record.photo_path)return send(200,{deleted:false});
+   const {error}=await admin.from(TABLES[kind]).update({photo_path:null}).eq('id',id).eq('owner_id',user.id);
+   if(error)return send(502,{error:'DELETE_FAILED'});
+   if(!await removeFiles([record.photo_path]))console.warn('PHOTO_CLEANUP_PENDING');
+   return send(200,{deleted:true});
+  }
+
+  if(route==='DELETE /api/memories'){
+   const record=await ownedRecord(client,user,'memory',id);
+   const {error}=await admin.from('paco_memories').delete().eq('id',id).eq('owner_id',user.id);
+   if(error)return send(502,{error:'DELETE_FAILED'});
+   if(record.photo_path&&!await removeFiles([record.photo_path]))console.warn('PHOTO_CLEANUP_PENDING');
+   return send(200,{deleted:true});
+  }
+
+  if(route==='DELETE /api/pets'){
+   await ownedRecord(client,user,'pet',id);
+   // Se reúnen las fotos antes de borrar: después ya no habría registros que las referencien.
+   const photos=await filesUnder(user.id+'/'+id,0);
+   const {error}=await admin.from('paco_pets').delete().eq('id',id).eq('owner_id',user.id);
+   if(error)return send(502,{error:'DELETE_FAILED'});
+   if(!await removeFiles(photos))console.warn('PHOTO_CLEANUP_PENDING');
+   return send(200,{deleted:true});
+  }
+
+  if(route==='DELETE /api/account'){
+   // Guardia contra borrados accidentales: el cliente debe enviar la confirmación explícita.
+   if(req.headers['x-confirm-delete']!==user.id)return send(400,{error:'CONFIRMATION_REQUIRED'});
+   const photos=await filesUnder(user.id,1);
+   if(!await removeFiles(photos))return send(502,{error:'DELETE_FAILED'});
+   // Las tablas paco_* se eliminan en cascada (ON DELETE CASCADE sobre auth.users).
+   const {error}=await admin.auth.admin.deleteUser(user.id);
+   if(error)return send(502,{error:'DELETE_FAILED'});
+   console.log('ACCOUNT_DELETED');
+   return send(200,{deleted:true});
+  }
+ }
+
  return http.createServer(async(req,res)=>{
   const connect=config.ready?config.url:'';
-  res.setHeader('Content-Security-Policy',`default-src 'self'; script-src 'self' https://esm.sh; style-src 'self'; img-src 'self' blob: ${connect}; connect-src 'self' ${connect} https://esm.sh; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'`);
-  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
-  const send=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(body));};
+  res.setHeader('Content-Security-Policy',`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data: ${connect}; connect-src 'self' ${connect}; font-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'`);
+  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Permissions-Policy','geolocation=(), microphone=(), payment=(), usb=()');
+  if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
+  const send=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try{
-   const url=new URL(req.url,config.origin);
-   if(url.pathname==='/api/health'&&req.method==='GET')return send(200,{status:'ok'});
-   if(url.pathname==='/api/config'&&req.method==='GET')return send(200,publicConfig(config));
-   if(url.pathname==='/api/photos'&&req.method==='POST'){
-    if(!admin)return send(503,{error:'PHOTOS_NOT_CONFIGURED'});
-    if(req.headers.origin!==config.origin)return send(403,{error:'ORIGIN_NOT_ALLOWED'});
-    if(Number(req.headers['content-length']||0)>MAX_FILE)return send(413,{error:'PHOTO_TOO_LARGE'});
-    const token=/^Bearer (.+)$/.exec(req.headers.authorization||'')?.[1];
-    if(!token||token.length>8192)return send(401,{error:'UNAUTHENTICATED'});
-    const client=createClient(config.url,config.key,{...opts,global:{headers:{Authorization:'Bearer '+token}}});
-    const {data:auth,error:authError}=await client.auth.getUser(token);
-    if(authError||!auth.user)return send(401,{error:'UNAUTHENTICATED'});
-    const id=url.searchParams.get('id'),kind=url.searchParams.get('kind');
-    if(!validId(id)||!['pet','memory'].includes(kind))return send(400,{error:'INVALID_INPUT'});
-    const table=kind==='pet'?'paco_pets':'paco_memories';
-    const {data:record,error:recordError}=await client.from(table).select('*').eq('id',id).single();
-    if(recordError||!record||record.owner_id!==auth.user.id)return send(404,{error:'NOT_FOUND'});
-    const now=Date.now();for(const [key,times]of recent)if(!times.some(t=>now-t<60000))recent.delete(key);
-    const times=(recent.get(auth.user.id)||[]).filter(t=>now-t<60000);
-    if(times.length>=10||active>=2)return send(429,{error:'TRY_LATER'});
-    recent.set(auth.user.id,[...times,now]);active++;
-    try{
-     const bytes=await normalizePhoto(await readLimited(req));
-     const petId=kind==='pet'?id:record.pet_id;
-     const photoPath=auth.user.id+'/'+petId+'/'+randomUUID()+'.jpg';
-     const {error:uploadError}=await admin.storage.from('paco-photos').upload(photoPath,bytes,{contentType:'image/jpeg',upsert:false});
-     if(uploadError)return send(502,{error:'PHOTO_UPLOAD_FAILED'});
-     // The owner was authenticated and authorized above; scope service writes to that same owner.
-     const {data:updated,error:updateError}=await admin.from(table).update({photo_path:photoPath}).eq('id',id).eq('owner_id',auth.user.id).select('id').single();
-     if(updateError||!updated){await admin.storage.from('paco-photos').remove([photoPath]);return send(502,{error:'PHOTO_LINK_FAILED'});}
-     if(record.photo_path){const {error:cleanup}=await admin.storage.from('paco-photos').remove([record.photo_path]);if(cleanup)console.warn('PHOTO_CLEANUP_PENDING');}
-     return send(200,{photo_path:photoPath});
-    }finally{active--;}
+   let url;
+   try{url=new URL(req.url,config.origin);decodeURIComponent(url.pathname);}catch{return send(400,{error:'BAD_REQUEST'});}
+   if(url.pathname.startsWith('/api/')){
+    const origin=req.headers.origin;
+    if(origin&&allowed.has(origin)){
+     res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Vary','Origin');
+     res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type, X-Confirm-Delete');
+     res.setHeader('Access-Control-Allow-Methods','GET, POST, DELETE, OPTIONS');res.setHeader('Access-Control-Max-Age','600');
+    }
+    if(req.method==='OPTIONS'){res.writeHead(origin&&allowed.has(origin)?204:403,{'Cache-Control':'no-store'});return res.end();}
+    return await api(req,res,url,send);
    }
    if(!['GET','HEAD'].includes(req.method))return send(405,{error:'METHOD_NOT_ALLOWED'});
-   const name=url.pathname==='/'?'index.html':decodeURIComponent(url.pathname).slice(1);
-   const target=path.resolve(root,name);
-   const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
-   if(!target.startsWith(root+path.sep)||!types[path.extname(target)])return send(404,{error:'NOT_FOUND'});
-   const bytes=await readFile(target);res.writeHead(200,{'Content-Type':types[path.extname(target)]});res.end(req.method==='HEAD'?undefined:bytes);
+   const name=PAGES[url.pathname]||decodeURIComponent(url.pathname).slice(1);
+   const target=path.resolve(root,name),ext=path.extname(target);
+   if(!target.startsWith(root+path.sep)||!TYPES[ext])return send(404,{error:'NOT_FOUND'});
+   const info=await stat(target);
+   const etag='W/"'+info.size.toString(16)+'-'+Math.round(info.mtimeMs).toString(16)+'"';
+   const headers={'Content-Type':TYPES[ext],'ETag':etag,'Cache-Control':LONG_CACHE.has(ext)?'public, max-age=604800':'no-cache'};
+   if(req.headers['if-none-match']===etag){res.writeHead(304,headers);return res.end();}
+   let bytes=await readFile(target);
+   if(ext==='.html'&&name!=='index.html'){
+    // Datos del responsable configurables sin tocar el código (SUPPORT_EMAIL y LEGAL_NAME).
+    const email=config.supportEmail||'',owner=config.legalName||'Pawco';
+    const contact=email?'<a href="mailto:'+escapeHtml(email)+'">'+escapeHtml(email)+'</a>':'el correo de soporte indicado en la aplicación';
+    bytes=Buffer.from(bytes.toString('utf8').replaceAll('{{CONTACTO}}',contact).replaceAll('{{RESPONSABLE}}',escapeHtml(owner)));
+    delete headers.ETag;headers['Cache-Control']='no-cache';
+   }
+   res.writeHead(200,headers);res.end(req.method==='HEAD'?undefined:bytes);
   }catch(error){
    if(error instanceof PhotoError)return send(error.status,{error:error.code});
-   if(error.code==='ENOENT')return send(404,{error:'NOT_FOUND'});
-   console.warn('REQUEST_FAILED');if(!res.headersSent)send(500,{error:'SERVER_ERROR'});else res.end();
+   if(error instanceof HttpError)return send(error.status,{error:error.code});
+   if(error.code==='ENOENT'||error.code==='EISDIR')return send(404,{error:'NOT_FOUND'});
+   // Sin datos personales: solo método, ruta y tipo de fallo, para poder depurar en Hostinger.
+   console.warn('REQUEST_FAILED',req.method,String(req.url||'').split('?')[0].slice(0,80),error?.name||'Error');
+   if(!res.headersSent)send(500,{error:'SERVER_ERROR'});else res.end();
   }
  });
 }
 export function startServer(env=process.env){
  const config=configFrom(env),server=createServer(config);
- server.requestTimeout=30000;server.headersTimeout=15000;
+ // 120 s: una foto grande por red móvil lenta no debe cortarse a mitad de la subida.
+ server.requestTimeout=120000;server.headersTimeout=15000;
  server.on('error',error=>console.error('SERVER_LISTEN_FAILED',error.code||'UNKNOWN'));
- server.listen(config.port,config.host,()=>console.log('Paco: '+config.origin+' — '+(config.ready?'Supabase configurado':'Pendiente de configuración')));
+ server.listen(config.port,config.host,()=>console.log('Pawco: '+config.origin+' — '+(config.ready?'Supabase configurado':'Pendiente de configuración')));
  return server;
 }
 if(!process.env.NODE_TEST_CONTEXT){
  try{startServer();}
  catch{console.error('Configuración inválida. Revisa .env y CONFIGURAR.md.');process.exitCode=1;}
 }
-
