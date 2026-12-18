@@ -25,3 +25,8 @@ test('uses Hostinger’s production port when PORT is not configured',()=>{
  assert.equal(configFrom({}).port,4174);
 });
 
+test('local development accepts localhost and 127.0.0.1 alike; production origins stay exact',()=>{
+ assert.deepEqual(configFrom({}).allowedOrigins,['http://127.0.0.1:4174','http://localhost:4174']);
+ assert.deepEqual(configFrom({APP_ORIGIN:'http://localhost:5000',PORT:'5000'}).allowedOrigins,['http://localhost:5000','http://127.0.0.1:5000']);
+ assert.deepEqual(configFrom({APP_ORIGIN:'https://viajandoconpaco.com'}).allowedOrigins,['https://viajandoconpaco.com']);
+});

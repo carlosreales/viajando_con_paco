@@ -192,8 +192,8 @@ function render(){
 }
 
 /* ---------- Navegación (el botón Atrás del móvil funciona dentro de la app) ---------- */
-function go(screen,{tab,replace=false,notice=''}={}){
- state.error='';state.notice=notice;state.screen=screen;if(tab)state.tab=tab;
+function go(screen,{tab,replace=false,notice='',error=''}={}){
+ state.error=error;state.notice=notice;state.screen=screen;if(tab)state.tab=tab;
  const depth=(history.state?.depth||0)+(replace?0:1);
  history[replace?'replaceState':'pushState']({screen,tab:state.tab,depth},'');
  render();window.scrollTo(0,0);
@@ -240,7 +240,7 @@ async function load({silent=false}={}){
   await loadPet();
  }catch(e){if(isUnauthenticated(e)){sessionEnded();return;}state.screen='load-error';state.error=message(e);render();}
 }
-async function loadPet({notice='',tab}={}){
+async function loadPet({notice='',error='',tab}={}){
  const userId=state.user?.id,pet=state.pet;
  if(!pet)return;
  const [memories,vaccinations]=await Promise.all([api.memories(pet.id),api.vaccinations(pet.id)]);
@@ -249,7 +249,7 @@ async function loadPet({notice='',tab}={}){
  state.pet={...pet,photo:urls[pet.photo_path]||''};
  state.memories=memories.map(m=>({...m,photo:urls[m.photo_path]||''}));
  state.vaccinations=vaccinations;state.signedAt=Date.now();
- go('home',{replace:true,notice,tab});
+ go('home',{replace:true,notice,error,tab});
 }
 // Los enlaces privados de las fotos caducan: se renuevan al volver a la app tras un rato.
 document.addEventListener('visibilitychange',()=>{
@@ -302,7 +302,7 @@ async function uploadChosenPhoto(form,kind,id){
  const file=form.querySelector('.photo-input')?.files?.[0];
  if(!file||!config.photosEnabled)return '';
  try{await api.upload(kind,id,await preparePhoto(file));return '';}
- catch(e){if(isUnauthenticated(e))throw e;return ' La foto no se pudo guardar: '+message(e);}
+ catch(e){if(isUnauthenticated(e))throw e;return 'Lo demás se guardó, pero la foto no: '+message(e);}
 }
 function syncBirthFields(){
  const box=document.querySelector('#pet [name=estimated]');if(!box)return;
@@ -344,14 +344,14 @@ app.addEventListener('submit',event=>{
    const warning=await uploadChosenPhoto(form,'pet',record.id);
    state.pet=record;state.petEditing=null;state.tab='home';
    await load({silent:true});
-   if(state.screen==='home'){state.notice=(editing?'Cambios guardados.':'¡Listo! '+record.name+' ya tiene su espacio.')+warning;render();}
+   if(state.screen==='home'){state.notice=warning?'':(editing?'Cambios guardados.':'¡Listo! '+record.name+' ya tiene su espacio.');state.error=warning;render();}
   }
   if(form.id==='memory'){
    const m=Object.fromEntries(data);if(!m.title.trim()){showError(null,'Escribe qué pasó.');return;}
    const editing=Boolean(state.memoryEditing),record=await api.saveMemory({...m,petId:state.pet.id},state.memoryRequestId,editing);
    const warning=await uploadChosenPhoto(form,'memory',record.id);
    state.memoryEditing=null;state.memoryTitle='';
-   await loadPet({notice:(editing?'Cambios guardados.':'Recuerdo guardado.')+warning,tab:'diary'});
+   await loadPet({notice:warning?'':(editing?'Cambios guardados.':'Recuerdo guardado.'),error:warning,tab:'diary'});
   }
   if(form.id==='vaccine'){
    const v=Object.fromEntries(data),error=vaccineError(v,state.pet.birth_date);if(error){showError(null,error);return;}

@@ -23,6 +23,9 @@ export function configFrom(env){
  const supportEmail=String(env.SUPPORT_EMAIL||'').trim();
  if(supportEmail&&!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(supportEmail))throw Error('INVALID_SUPPORT_EMAIL');
  const legalName=String(env.LEGAL_NAME||'').trim().slice(0,120);
+ // En desarrollo, localhost y 127.0.0.1 son la misma máquina: se aceptan los dos para que las fotos
+ // y los borrados funcionen se abra la app con una dirección u otra. Solo afecta a orígenes locales.
+ if(app.protocol==='http:')extraOrigins.push('http://'+(app.hostname==='localhost'?'127.0.0.1':'localhost')+(app.port?':'+app.port:''));
  return {port,host,origin,url,key,serviceKey:env.SUPABASE_SERVICE_ROLE_KEY||'',ready:!!(url&&key),allowedOrigins:[origin,...extraOrigins],supportEmail,legalName};
 }
 export function publicConfig(config){return {configured:config.ready,url:config.ready?config.url:'',publishableKey:config.ready?config.key:'',origin:config.origin,photosEnabled:config.ready&&!!config.serviceKey,supportEmail:config.supportEmail||''};}
