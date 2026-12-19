@@ -95,23 +95,38 @@ function petForm(){
 function breedField(species,current=''){
  const breeds=breedsForSpecies(species);
  if(!breeds.length)return field('breed','Raza o tipo','text',current,'maxlength="80" autocomplete="off"');
- return '<div class="breed-picker">'+field('breed','Raza','text',current,'maxlength="80" autocomplete="off" autocorrect="off" role="combobox" aria-expanded="false" aria-controls="breed-options" placeholder="Buscar raza…"','Opcional. Toca para ver la lista; si no aparece la suya, escríbela.')
+ return '<div class="breed-picker">'+field('breed','Raza','text',current,'maxlength="80" autocomplete="off" autocorrect="off" role="combobox" aria-expanded="false" aria-controls="breed-options" placeholder="Buscar raza…"','Opcional. Escribe para buscar o abre la lista. Si no aparece la suya, escríbela.')
+  +'<button type="button" class="breed-toggle" data-breed-toggle aria-controls="breed-options">Ver la lista de razas</button>'
   +'<ul class="breed-options" id="breed-options" role="listbox" aria-label="Razas" hidden></ul></div>';
 }
 const plain=text=>String(text).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-function showBreedOptions(input){
+// keyboard=true cuando la lista se abre al escribir: en el móvil el teclado tapa media pantalla, así que
+// se sube el campo arriba del todo y se limita la altura de la lista al hueco que queda visible.
+function showBreedOptions(input,{showAll=false,keyboard=false}={}){
  const list=document.querySelector('#breed-options');if(!list)return;
- const species=document.querySelector('#pet [name=species]:checked')?.value||'DOG',query=plain(input.value.trim());
+ const species=document.querySelector('#pet [name=species]:checked')?.value||'DOG',query=showAll?'':plain(input.value.trim());
  const all=breedsForSpecies(species),matches=query?all.filter(b=>plain(b).includes(query)):all;
  // Primero las que empiezan por lo escrito; así «lab» muestra Labrador antes que otras coincidencias.
  matches.sort((x,y)=>Number(plain(y).startsWith(query))-Number(plain(x).startsWith(query)));
  list.innerHTML=matches.length?matches.map(b=>'<li role="option"><button type="button" class="breed-option" data-breed="'+esc(b)+'">'+esc(b)+'</button></li>').join('')
   :'<li class="breed-empty">No está en la lista. Se guardará tal como la escribiste.</li>';
  list.hidden=false;list.scrollTop=0;input.setAttribute('aria-expanded','true');
+ const toggle=document.querySelector('[data-breed-toggle]');if(toggle)toggle.textContent='Ocultar la lista';
+ if(keyboard)fitBreedOptions();
 }
+function fitBreedOptions(){
+ const picker=document.querySelector('.breed-picker'),list=document.querySelector('#breed-options');
+ if(!picker||!list||list.hidden)return;
+ const visible=window.visualViewport?.height||window.innerHeight;
+ list.style.maxHeight=Math.max(150,Math.min(300,Math.round(visible-230)))+'px';
+ picker.scrollIntoView({block:'start',behavior:'auto'});
+}
+// El teclado del móvil tarda un instante en abrirse: se recoloca cuando cambia el espacio visible.
+window.visualViewport?.addEventListener('resize',()=>{if(document.activeElement?.name==='breed')fitBreedOptions();});
 function hideBreedOptions(){
  const list=document.querySelector('#breed-options');if(!list||list.hidden)return;
- list.hidden=true;document.querySelector('#pet [name=breed]')?.setAttribute('aria-expanded','false');
+ list.hidden=true;list.style.maxHeight='';document.querySelector('#pet [name=breed]')?.setAttribute('aria-expanded','false');
+ const toggle=document.querySelector('[data-breed-toggle]');if(toggle)toggle.textContent='Ver la lista de razas';
 }
 function memoryCard(m,compact=false){
  const age=ageLabel(state.pet.birth_date,m.event_date);
@@ -393,7 +408,13 @@ app.addEventListener('submit',event=>{
 });
 app.addEventListener('click',event=>{
  const b=event.target.closest('button');if(!b||state.busy)return;
- if(b.dataset.breed){const input=document.querySelector('#pet [name=breed]');input.value=b.dataset.breed;hideBreedOptions();return;}
+ if(b.dataset.breed){const input=document.querySelector('#pet [name=breed]');input.value=b.dataset.breed;hideBreedOptions();input.blur();return;}
+ // Botón «Ver la lista»: abre todas las razas sin sacar el teclado, para elegir solo con el dedo.
+ if('breedToggle' in b.dataset){
+  const list=document.querySelector('#breed-options'),input=document.querySelector('#pet [name=breed]');
+  if(list.hidden){input.blur();showBreedOptions(input,{showAll:true});}else hideBreedOptions();
+  return;
+ }
  if(b.dataset.show){const input=document.querySelector('[name="'+b.dataset.show+'"]');input.type=input.type==='password'?'text':'password';b.textContent=input.type==='password'?'Mostrar':'Ocultar';return;}
  if(b.dataset.screen){go(b.dataset.screen);return;}
  if(b.dataset.tab){const fromHome=state.screen==='home'&&state.tab==='home';go('home',{tab:b.dataset.tab,replace:!fromHome});return;}
@@ -464,10 +485,10 @@ app.addEventListener('change',event=>{
  if(target.name==='estimated'||target.name==='birthDate')syncBirthFields();
 });
 
-app.addEventListener('input',event=>{if(event.target.name==='breed'&&event.target.closest('.breed-picker'))showBreedOptions(event.target);});
+app.addEventListener('input',event=>{if(event.target.name==='breed'&&event.target.closest('.breed-picker'))showBreedOptions(event.target,{keyboard:true});});
 app.addEventListener('focusin',event=>{
  const target=event.target;
- if(target.name==='breed'&&target.closest('.breed-picker'))showBreedOptions(target);
+ if(target.name==='breed'&&target.closest('.breed-picker')){showBreedOptions(target,{keyboard:true});setTimeout(fitBreedOptions,350);}
  else if(!target.closest?.('.breed-picker'))hideBreedOptions();
 });
 app.addEventListener('keydown',event=>{if(event.key==='Escape')hideBreedOptions();});
