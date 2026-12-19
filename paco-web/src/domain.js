@@ -67,3 +67,29 @@ export function birthFromAge(years,months,now=today()) {
  const day=Math.min(nd,new Date(Date.UTC(by,bm,0)).getUTCDate());
  return [by,String(bm).padStart(2,'0'),String(day).padStart(2,'0')].join('-');
 }
+// Tipos de registro de salud (además de las vacunas, que tienen su propia tabla).
+export const HEALTH_KINDS={
+ DEWORMING:{label:'Desparasitación',add:'Desparasitación',titleLabel:'¿Qué se le dio?',titleHint:'Por ejemplo: «Pipeta» o «Pastilla interna».',dateLabel:'¿Cuándo se la diste?',nextLabel:'¿Cuándo toca la siguiente? (opcional)',suggestions:['Pipeta','Pastilla interna','Collar antiparasitario']},
+ VET_VISIT:{label:'Veterinario',add:'Visita al veterinario',titleLabel:'Motivo de la visita',titleHint:'Por ejemplo: «Revisión anual».',dateLabel:'¿Cuándo fue?',nextLabel:'Próxima revisión (opcional)',suggestions:['Revisión anual','Urgencia','Control']},
+ MEDICATION:{label:'Medicación',add:'Medicación',titleLabel:'Medicamento y dosis',titleHint:'Por ejemplo: «Antibiótico, 1 pastilla cada 12 horas».',dateLabel:'¿Cuándo empezó?',nextLabel:'¿Hasta cuándo? (opcional)',suggestions:[]},
+ WEIGHT:{label:'Peso',add:'Peso',titleLabel:'',titleHint:'',dateLabel:'¿Cuándo lo pesaste?',nextLabel:'',suggestions:[]},
+ CARE:{label:'Cuidados',add:'Baño, peluquería o uñas',titleLabel:'¿Qué se le hizo?',titleHint:'Por ejemplo: «Baño» o «Corte de uñas».',dateLabel:'¿Cuándo fue?',nextLabel:'¿Cuándo toca otra vez? (opcional)',suggestions:['Baño','Peluquería','Corte de uñas']}
+};
+export function healthError(r,birthDate,now=today()) {
+ if(!HEALTH_KINDS[r.kind])return 'Elige qué quieres anotar.';
+ if(r.kind==='WEIGHT'){
+  const w=Number(String(r.weight||'').replace(',','.'));
+  if(!Number.isFinite(w)||w<0.1||w>120)return 'Escribe el peso en kilos, entre 0,1 y 120.';
+ }else if(!r.title?.trim()||r.title.trim().length>100)return 'Completa el campo «'+HEALTH_KINDS[r.kind].titleLabel+'» (máximo 100 caracteres).';
+ if(!dateValid(r.happenedOn)||r.happenedOn<birthDate||r.happenedOn>now)return 'La fecha debe estar entre su nacimiento y hoy.';
+ if(r.nextDueOn&&(!dateValid(r.nextDueOn)||r.nextDueOn<r.happenedOn))return 'La próxima fecha no puede ser anterior a la del registro.';
+ if((r.notes||'').length>1000)return 'Las notas no pueden superar 1.000 caracteres.';
+ return '';
+}
+// Distancia legible: «a 350 m» o «a 1,2 km».
+export function formatDistance(meters) {
+ const m=Number(meters);
+ if(!Number.isFinite(m)||m<0)return '';
+ if(m<1000)return 'a '+Math.max(10,Math.round(m/10)*10)+' m';
+ return 'a '+String(Math.round(m/100)/10).replace('.',',')+' km';
+}

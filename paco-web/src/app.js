@@ -1,6 +1,6 @@
 import {createClient} from '@supabase/supabase-js';
 import {createBackend,isUnauthenticated,message} from './backend.js';
-import {petError,today,ageLabel,vaccineError,vaccineReminder,formatDate,formatWeight,birthFromAge,escapeHtml as esc} from './domain.js';
+import {petError,today,ageLabel,vaccineError,vaccineReminder,formatDate,formatWeight,birthFromAge,HEALTH_KINDS,healthError,formatDistance,escapeHtml as esc} from './domain.js';
 import {breedsForSpecies} from './breeds.js';
 
 const app=document.querySelector('#app');
@@ -12,7 +12,9 @@ const SPECIES={DOG:'Perro',CAT:'Gato',OTHER:'Otra mascota'};
 const state={
  screen:'loading',tab:'home',user:null,pets:[],pet:null,memories:[],vaccinations:[],
  email:'',purpose:'signup',busy:false,error:'',notice:'',lastSend:0,recovery:false,signedAt:0,
- petEditing:null,petRequestId:null,memoryEditing:null,memoryRequestId:null,memoryTitle:'',vaccineEditing:null,vaccineRequestId:null
+ petEditing:null,petRequestId:null,memoryEditing:null,memoryRequestId:null,memoryTitle:'',vaccineEditing:null,vaccineRequestId:null,
+ health:[],healthAvailable:true,healthFilter:'ALL',healthKind:null,healthEditing:null,healthRequestId:null,
+ nearbyKind:'vet',nearbyStatus:'idle',nearbyPlaces:[]
 };
 let api,config;
 
@@ -25,7 +27,8 @@ const ICONS={
  profile:'<circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.4 3.6-5 7-5s6.2 1.6 7 5"/>',
  edit:'<path d="M5 19h3.5L19 8.5 15.5 5 5 15.5z"/><path d="m13.5 7 3.5 3.5"/>',
  camera:'<path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
- back:'<path d="M14.5 5.5 8 12l6.5 6.5"/>'
+ back:'<path d="M14.5 5.5 8 12l6.5 6.5"/>',
+ pin:'<path d="M12 21s-6.5-6.1-6.5-11A6.5 6.5 0 0 1 18.5 10c0 4.9-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/>'
 };
 const icon=name=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'+ICONS[name]+'</svg>';
 const brand='<a href="/" class="brand" aria-label="Pawco, inicio"><img class="brand-mark" src="/paco-mark.svg" alt=""><span class="brand-copy"><strong>Pawco</strong><small>dejando huella</small></span></a>';
@@ -137,17 +140,18 @@ function memoryCard(m,compact=false){
 }
 function home(){
  const p=state.pet,kind=p.breed||SPECIES[p.species];
- const due=state.vaccinations.find(v=>['OVERDUE','DUE'].includes(vaccineReminder(v.next_due_on).kind));
+ const due=healthItems().filter(i=>i.remind&&['OVERDUE','DUE'].includes(vaccineReminder(i.next).kind)).sort((x,y)=>x.next<y.next?-1:1)[0];
  const latest=state.memories.slice(0,2);
  return '<h1 class="visually-hidden" tabindex="-1">Inicio de '+esc(p.name)+'</h1>'+alerts()
   +'<section class="pet-hero"><div class="pet-details"><h2>'+esc(p.name)+'</h2><p>'+esc(kind)+'</p><span class="age-chip">'+esc(ageLabel(p.birth_date))+(p.estimated?' aprox.':'')+'</span></div>'
   +'<img class="'+(p.photo?'pet-photo':'pet-illustration')+'" src="'+esc(p.photo||'/dog.svg')+'" alt="'+(p.photo?'Foto de '+esc(p.name):'')+'">'
   +'<button class="hero-edit" data-action="edit-pet">'+icon('edit')+(p.photo?'Editar':'Añadir foto')+'</button></section>'
-  +(due?'<button class="vaccine-alert" data-tab="health"><span class="alert-icon">'+icon('health')+'</span><span><strong>Vacuna: '+esc(due.vaccine_name)+'</strong><small>'+esc(vaccineReminder(due.next_due_on).label)+'</small></span><b>Ver</b></button>':'')
+  +(due?'<button class="vaccine-alert" data-tab="health"><span class="alert-icon">'+icon('health')+'</span><span><strong>'+esc(due.kindLabel)+': '+esc(due.title)+'</strong><small>'+esc(vaccineReminder(due.next).label)+'</small></span><b>Ver</b></button>':'')
   +'<button class="primary big" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button>'
   +'<div class="stats"><div><strong>'+state.memories.length+'</strong><span>'+(state.memories.length===1?'recuerdo guardado':'recuerdos guardados')+'</span></div><div><strong>'+esc(formatWeight(p.weight)||'—')+'</strong><span>'+(p.weight?'último peso':'peso sin anotar')+'</span></div></div>'
   +(latest.length?'<section class="home-section"><div class="section-head"><h2>Últimos recuerdos</h2><button class="text-button" data-tab="diary">Ver todos</button></div>'+latest.map(m=>memoryCard(m,true)).join('')+'</section>'
-   :'<section class="empty"><h2>Su diario está vacío</h2><p>Empieza por un momento que no quieras olvidar.</p><button class="secondary" data-action="new-memory" data-title="El día que llegó a casa">El día que llegó a casa</button></section>');
+   :'<section class="empty"><h2>Su diario está vacío</h2><p>Empieza por un momento que no quieras olvidar.</p><button class="secondary" data-action="new-memory" data-title="El día que llegó a casa">El día que llegó a casa</button></section>')
+  +'<section class="home-section"><div class="section-head"><h2>Cerca de ti</h2></div><div class="near-buttons"><button class="near-button" data-action="nearby" data-kind="vet">'+icon('pin')+'Veterinarios</button><button class="near-button" data-action="nearby" data-kind="shop">'+icon('pin')+'Tiendas de mascotas</button></div></section>';
 }
 function diary(){
  if(!state.memories.length)return heading('Diario','Aquí verás los recuerdos de '+esc(state.pet.name)+', del más reciente al más antiguo.')+alerts()+'<section class="empty"><h2>Todavía no hay recuerdos</h2><p>Guarda el primero: una foto, una fecha y unas palabras.</p><button class="primary" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button></section>';
@@ -167,16 +171,59 @@ function memoryForm(){
   +photoField(m?.photo||'','memory',m?.id)+alerts()+submit(m?'Guardar cambios':'Guardar recuerdo')+'</form>'
   +(m?'<div class="danger-zone"><button class="text-button danger" data-action="delete-memory">Eliminar este recuerdo</button></div>':'');
 }
+const HEALTH_FILTERS=[['ALL','Todo'],['VACCINE','Vacunas'],['DEWORMING','Desparasitación'],['VET_VISIT','Veterinario'],['MEDICATION','Medicación'],['WEIGHT','Peso'],['CARE','Cuidados']];
+const NEXT_LABELS={VACCINE:'Próxima dosis',DEWORMING:'Próxima',VET_VISIT:'Próxima revisión',MEDICATION:'Hasta',CARE:'Próxima vez'};
+// Vacunas y demás registros en una sola lista, del más reciente al más antiguo.
+function healthItems(){
+ const vaccines=state.vaccinations.map(v=>({source:'vaccine',kind:'VACCINE',kindLabel:'Vacuna',id:v.id,title:v.vaccine_name,date:v.administered_on,next:v.next_due_on,notes:v.notes,remind:true}));
+ const records=state.health.map(r=>({source:'record',kind:r.kind,kindLabel:HEALTH_KINDS[r.kind]?.label||'Registro',id:r.id,title:r.kind==='WEIGHT'?formatWeight(r.weight):r.title,date:r.happened_on,next:r.next_due_on,notes:r.notes,remind:!['MEDICATION','WEIGHT'].includes(r.kind)}));
+ return [...vaccines,...records].sort((x,y)=>x.date<y.date?1:x.date>y.date?-1:0);
+}
+function healthCard(item){
+ const status=item.remind?vaccineReminder(item.next):item.kind==='MEDICATION'&&item.next&&item.next>=today()?{kind:'UPCOMING',label:'En curso'}:{kind:'NONE',label:''};
+ const edit=item.source==='vaccine'?'edit-vaccine':'edit-health',remove=item.source==='vaccine'?'delete-vaccine':'delete-health';
+ return '<article class="vaccine-card"><div class="card-tags"><span class="kind-tag">'+esc(item.kindLabel)+'</span>'+(status.kind!=='NONE'?'<span class="vaccine-status '+status.kind.toLowerCase()+'">'+esc(status.label)+'</span>':'')+'</div>'
+  +'<h3>'+esc(item.title)+'</h3><dl><div><dt>Fecha</dt><dd>'+esc(formatDate(item.date))+'</dd></div>'
+  +(NEXT_LABELS[item.kind]&&(item.next||item.kind==='VACCINE')?'<div><dt>'+NEXT_LABELS[item.kind]+'</dt><dd>'+(item.next?esc(formatDate(item.next)):'Sin fecha anotada')+'</dd></div>':'')+'</dl>'
+  +(item.notes?'<p class="vaccine-note">'+esc(item.notes)+'</p>':'')
+  +'<div class="card-actions"><button class="card-action" data-action="'+edit+'" data-id="'+item.id+'" aria-label="Editar: '+esc(item.title)+'">'+icon('edit')+'Editar</button><button class="card-action danger" data-action="'+remove+'" data-id="'+item.id+'" aria-label="Eliminar: '+esc(item.title)+'">Eliminar</button></div></article>';
+}
 function health(){
- const vaccines=state.vaccinations;
- return heading('Salud','Las vacunas de '+esc(state.pet.name)+' y cuándo le toca la siguiente.')+alerts()+'<button class="primary" data-action="new-vaccine">'+icon('plus')+'Añadir vacuna</button>'
-  +(vaccines.length?'<div class="vaccine-list">'+vaccines.map(v=>{
-   const status=vaccineReminder(v.next_due_on);
-   return '<article class="vaccine-card">'+(status.kind!=='NONE'?'<span class="vaccine-status '+status.kind.toLowerCase()+'">'+esc(status.label)+'</span>':'')
-    +'<h3>'+esc(v.vaccine_name)+'</h3><dl><div><dt>Puesta el</dt><dd>'+esc(formatDate(v.administered_on))+'</dd></div><div><dt>Próxima dosis</dt><dd>'+(v.next_due_on?esc(formatDate(v.next_due_on)):'Sin fecha anotada')+'</dd></div></dl>'
-    +(v.notes?'<p class="vaccine-note">'+esc(v.notes)+'</p>':'')
-    +'<div class="card-actions"><button class="card-action" data-action="edit-vaccine" data-id="'+v.id+'" aria-label="Editar la vacuna '+esc(v.vaccine_name)+'">'+icon('edit')+'Editar</button><button class="card-action danger" data-action="delete-vaccine" data-id="'+v.id+'" aria-label="Eliminar la vacuna '+esc(v.vaccine_name)+'">Eliminar</button></div></article>';
-  }).join('')+'</div>':'<section class="empty"><h2>Todavía no hay vacunas</h2><p>Anota la primera cuando tengas su cartilla a mano.</p></section>');
+ const all=healthItems(),items=state.healthFilter==='ALL'?all:all.filter(i=>i.kind===state.healthFilter);
+ const chips=all.length?'<div class="chips" role="group" aria-label="Filtrar por tipo">'+HEALTH_FILTERS.filter(([key])=>key==='ALL'||all.some(i=>i.kind===key)).map(([key,label])=>'<button class="chip" data-filter="'+key+'" '+(state.healthFilter===key?'aria-pressed="true"':'aria-pressed="false"')+'>'+label+'</button>').join('')+'</div>':'';
+ return heading('Salud','Vacunas, desparasitaciones, visitas al veterinario, medicación, peso y cuidados de '+esc(state.pet.name)+'.')+alerts()
+  +'<button class="primary" data-action="new-health">'+icon('plus')+'Añadir a su salud</button>'+chips
+  +(items.length?'<div class="vaccine-list">'+items.map(healthCard).join('')+'</div>'
+   :all.length?'<section class="empty"><h2>No hay registros de este tipo</h2><p>Elige otro filtro o añade uno nuevo.</p></section>'
+   :'<section class="empty"><h2>Todavía no hay nada anotado</h2><p>Empieza por su última vacuna o su peso de hoy.</p></section>');
+}
+function healthKindScreen(){
+ const options=[['VACCINE','Vacuna'],...Object.entries(HEALTH_KINDS).map(([key,kind])=>[key,kind.add])].filter(([key])=>key==='VACCINE'||state.healthAvailable);
+ return backButton()+heading('¿Qué quieres anotar?')+alerts()+'<div class="kind-list">'+options.map(([key,label])=>'<button class="row-link" data-action="pick-health" data-kind="'+key+'">'+esc(label)+'<span>+</span></button>').join('')+'</div>';
+}
+function healthForm(){
+ const r=state.healthEditing,key=r?.kind||state.healthKind,kind=HEALTH_KINDS[key],birth=state.pet.birth_date;
+ const title=key==='WEIGHT'?field('weight','Peso en kg','text',r?.weight?String(r.weight).replace('.',','):'','required inputmode="decimal" maxlength="6"','Por ejemplo: 12,5')
+  :field('title',kind.titleLabel,'text',r?.title||'','required maxlength="100" autocapitalize="sentences"',kind.titleHint)
+   +(kind.suggestions.length&&!r?'<div class="chips suggestions" role="group" aria-label="Sugerencias">'+kind.suggestions.map(text=>'<button type="button" class="chip" data-suggest="'+esc(text)+'">'+esc(text)+'</button>').join('')+'</div>':'');
+ return backButton()+heading((r?'Editar: ':'')+esc(kind.add))+'<form id="health" novalidate>'+title
+  +field('happenedOn',kind.dateLabel,'date',r?.happened_on||today(),'required min="'+birth+'" max="'+today()+'"')
+  +(kind.nextLabel?field('nextDueOn',kind.nextLabel,'date',r?.next_due_on||'','min="'+birth+'"',key==='MEDICATION'?'':'Te avisaremos en Inicio cuando falten 30 días.'):'')
+  +textarea('notes','Notas (opcional)',r?.notes||'','maxlength="1000"')+alerts()+submit(r?'Guardar cambios':'Guardar')+'</form>';
+}
+function nearbyScreen(){
+ const vet=state.nearbyKind==='vet',what=vet?'Veterinarios':'Tiendas de mascotas';
+ const mapsUrl='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(vet?'veterinario':'tienda de mascotas');
+ const maps='<a class="secondary" href="'+mapsUrl+'" target="_blank" rel="noopener">Abrir en Google Maps</a>';
+ let body='';
+ if(!config.placesEnabled)body='<p class="intro">Abre Maps para ver los más cercanos a ti, con teléfono, horario y cómo llegar.</p>'+maps;
+ else if(state.nearbyStatus==='loading')body='<p class="loading" role="status">Buscando cerca de ti…</p>';
+ else if(state.nearbyStatus==='done')body=(state.nearbyPlaces.length?'<div class="vaccine-list">'+state.nearbyPlaces.map(place=>'<article class="place-card"><div><h3>'+esc(place.name)+'</h3><p class="memory-date">'+esc([formatDistance(place.distance),place.address].filter(Boolean).join(' · '))+'</p></div>'
+    +(place.mapsUrl?'<a class="card-action" href="'+esc(place.mapsUrl)+'" target="_blank" rel="noopener" aria-label="Ver '+esc(place.name)+' en Maps">Ver en Maps</a>':'')+'</article>').join('')+'</div><p class="field-hint attribution">Resultados de Google Maps. Toca «Ver en Maps» para llamar, ver el horario o cómo llegar.</p>'
+   :'<section class="empty"><h2>No encontramos ninguno cerca</h2><p>Buscamos en un radio de 8 km. Prueba en Google Maps.</p></section>')
+   +'<button class="secondary" data-action="nearby-locate">Buscar de nuevo</button>'+maps;
+ else body='<p class="intro">Usamos tu ubicación solo para esta búsqueda. No la guardamos.</p><button class="primary" data-action="nearby-locate">'+icon('pin')+'Buscar cerca de mí</button>'+maps;
+ return backButton()+heading(what+' cerca')+alerts()+body;
 }
 function vaccineForm(){
  const v=state.vaccineEditing;
@@ -216,7 +263,7 @@ function render(){
  else if(s==='loading')app.innerHTML=authLayout('<p class="loading" role="status">Cargando…</p>',false);
  else if(s==='load-error')app.innerHTML=statusScreen('No pudimos cargar tus datos','Revisa tu conexión e inténtalo de nuevo.','<button class="primary" data-action="refresh">Reintentar</button><button class="secondary" data-action="logout">Cerrar sesión</button>');
  else{
-  const content=s==='pet-form'?petForm():s==='memory-form'?memoryForm():s==='vaccine-form'?vaccineForm():s==='delete-account'?deleteAccount():s==='home'?({home,diary,health,profile}[state.tab])():null;
+  const content=s==='pet-form'?petForm():s==='memory-form'?memoryForm():s==='vaccine-form'?vaccineForm():s==='health-kind'?healthKindScreen():s==='health-form'?healthForm():s==='nearby'?nearbyScreen():s==='delete-account'?deleteAccount():s==='home'?({home,diary,health,profile}[state.tab])():null;
   app.innerHTML=content?shell(content):auth();
  }
  syncBirthFields();
@@ -255,7 +302,7 @@ function confirmDialog({title,body,confirmLabel,danger=false}){
  });
 }
 function showError(error,text){state.error=text||message(error);const e=document.querySelector('#error');if(e){e.textContent=state.error;e.hidden=false;e.scrollIntoView({block:'nearest'});}else render();}
-function clearPrivate(){Object.assign(state,{user:null,pets:[],pet:null,memories:[],vaccinations:[],email:'',recovery:false,petEditing:null,memoryEditing:null,vaccineEditing:null});}
+function clearPrivate(){Object.assign(state,{user:null,pets:[],pet:null,memories:[],vaccinations:[],health:[],healthFilter:'ALL',healthEditing:null,nearbyPlaces:[],nearbyStatus:'idle',email:'',recovery:false,petEditing:null,memoryEditing:null,vaccineEditing:null});}
 function sessionEnded(){clearPrivate();go('login',{replace:true,notice:'Tu sesión terminó. Inicia sesión para continuar.'});}
 
 /* ---------- Datos ---------- */
@@ -275,12 +322,13 @@ async function load({silent=false}={}){
 async function loadPet({notice='',error='',tab}={}){
  const userId=state.user?.id,pet=state.pet;
  if(!pet)return;
- const [memories,vaccinations]=await Promise.all([api.memories(pet.id),api.vaccinations(pet.id)]);
+ // Si la tabla de salud aún no existe (migración 006 sin aplicar), la app sigue funcionando solo con vacunas.
+ const [memories,vaccinations,health]=await Promise.all([api.memories(pet.id),api.vaccinations(pet.id),api.healthRecords(pet.id).catch(e=>{if(isUnauthenticated(e))throw e;return null;})]);
  const urls=await api.signedPhotos([pet.photo_path,...memories.map(m=>m.photo_path)]);
  if(state.user?.id!==userId||state.pet?.id!==pet.id)return;
  state.pet={...pet,photo:urls[pet.photo_path]||''};
  state.memories=memories.map(m=>({...m,photo:urls[m.photo_path]||''}));
- state.vaccinations=vaccinations;state.signedAt=Date.now();
+ state.vaccinations=vaccinations;state.health=health||[];state.healthAvailable=health!==null;state.signedAt=Date.now();
  go('home',{replace:true,notice,error,tab});
 }
 // Los enlaces privados de las fotos caducan: se renuevan al volver a la app tras un rato.
@@ -298,6 +346,18 @@ async function busy(form,work){
   state.busy=false;
   if(form?.isConnected){form.removeAttribute('aria-busy');controls.forEach((b,i)=>b.disabled=old[i]);if(main)main.textContent=main.dataset.label||'Guardar';}
  }
+}
+
+// El peso del perfil es siempre el del registro de peso más reciente.
+async function syncPetWeight(){
+ const latest=(await api.healthRecords(state.pet.id)).filter(r=>r.kind==='WEIGHT').sort((x,y)=>x.happened_on<y.happened_on?1:-1)[0];
+ if(latest&&Number(latest.weight)!==Number(state.pet.weight))await api.updatePetWeight(state.pet.id,Number(latest.weight));
+}
+function locate(){
+ return new Promise((resolve,reject)=>{
+  if(!navigator.geolocation){reject(Error('GEO_UNSUPPORTED'));return;}
+  navigator.geolocation.getCurrentPosition(position=>resolve(position.coords),()=>reject(Error('GEO_DENIED')),{enableHighAccuracy:false,timeout:12000,maximumAge:300000});
+ });
 }
 
 /* ---------- Fotos ---------- */
@@ -398,6 +458,16 @@ app.addEventListener('submit',event=>{
    await api.saveVaccination({...v,petId:state.pet.id},state.vaccineRequestId,Boolean(state.vaccineEditing));state.vaccineEditing=null;
    await loadPet({notice:'Vacuna guardada.',tab:'health'});
   }
+  if(form.id==='health'){
+   const editing=state.healthEditing,kind=editing?.kind||state.healthKind;
+   const r={...Object.fromEntries(data),kind};if(kind==='WEIGHT')r.title='Peso';
+   const error=healthError(r,state.pet.birth_date);if(error){showError(null,error);return;}
+   await api.saveHealthRecord({...r,petId:state.pet.id},state.healthRequestId,Boolean(editing));
+   if(kind==='WEIGHT')await syncPetWeight();
+   state.healthEditing=null;
+   if(state.healthFilter!=='ALL'&&state.healthFilter!==kind)state.healthFilter='ALL';
+   await (kind==='WEIGHT'?load({silent:true}).then(()=>{if(state.screen==='home'){state.tab='health';state.notice='Guardado.';render();}}):loadPet({notice:'Guardado.',tab:'health'}));
+  }
   if(form.id==='delete-account'){
    const ok=await confirmDialog({title:'¿Eliminar tu cuenta?',body:'Se borrará todo para siempre. Esta acción no se puede deshacer.',confirmLabel:'Sí, eliminar',danger:true});
    if(!ok)return;
@@ -415,6 +485,8 @@ app.addEventListener('click',event=>{
   if(list.hidden){input.blur();showBreedOptions(input,{showAll:true});}else hideBreedOptions();
   return;
  }
+ if(b.dataset.filter){state.healthFilter=b.dataset.filter;state.error='';state.notice='';render();return;}
+ if(b.dataset.suggest){const input=document.querySelector('#health [name=title]');if(input){input.value=b.dataset.suggest;input.focus();}return;}
  if(b.dataset.show){const input=document.querySelector('[name="'+b.dataset.show+'"]');input.type=input.type==='password'?'text':'password';b.textContent=input.type==='password'?'Mostrar':'Ocultar';return;}
  if(b.dataset.screen){go(b.dataset.screen);return;}
  if(b.dataset.tab){const fromHome=state.screen==='home'&&state.tab==='home';go('home',{tab:b.dataset.tab,replace:!fromHome});return;}
@@ -463,6 +535,34 @@ app.addEventListener('click',event=>{
     break;
    }
    case 'new-vaccine':state.vaccineEditing=null;state.vaccineRequestId=crypto.randomUUID();go('vaccine-form');break;
+   case 'new-health':go('health-kind');break;
+   case 'pick-health':
+    if(b.dataset.kind==='VACCINE'){state.vaccineEditing=null;state.vaccineRequestId=crypto.randomUUID();go('vaccine-form',{replace:true});}
+    else if(HEALTH_KINDS[b.dataset.kind]){state.healthEditing=null;state.healthKind=b.dataset.kind;state.healthRequestId=crypto.randomUUID();go('health-form',{replace:true});}
+    break;
+   case 'edit-health':{const record=find(state.health,'ese registro');if(!record)return;state.healthEditing=record;state.healthKind=record.kind;state.healthRequestId=record.id;go('health-form');break;}
+   case 'delete-health':{
+    const record=find(state.health,'ese registro');if(!record)return;
+    const name=record.kind==='WEIGHT'?'el peso de '+formatWeight(record.weight):'«'+record.title+'»';
+    if(!await confirmDialog({title:'¿Eliminar este registro?',body:'Se quitará '+name+' del '+formatDate(record.happened_on)+'.',confirmLabel:'Sí, eliminar',danger:true}))return;
+    await api.deleteHealthRecord(record.id);
+    if(record.kind==='WEIGHT'){await syncPetWeight();await load({silent:true});if(state.screen==='home'){state.tab='health';state.notice='Registro eliminado.';render();}}
+    else await loadPet({notice:'Registro eliminado.',tab:'health'});
+    break;
+   }
+   case 'nearby':state.nearbyKind=b.dataset.kind==='shop'?'shop':'vet';state.nearbyStatus='idle';state.nearbyPlaces=[];go('nearby');break;
+   case 'nearby-locate':{
+    state.nearbyStatus='loading';state.error='';render();
+    try{
+     const coords=await locate();
+     state.nearbyPlaces=(await api.nearby(state.nearbyKind,coords.latitude,coords.longitude)).places||[];state.nearbyStatus='done';render();
+    }catch(e){
+     if(isUnauthenticated(e))throw e;
+     state.nearbyStatus='idle';
+     state.error=String(e?.message).startsWith('GEO_')?'No pudimos obtener tu ubicación. Revisa que el navegador tenga permiso de ubicación, o abre Google Maps.':message(e);render();
+    }
+    break;
+   }
    case 'edit-vaccine':{const vaccine=find(state.vaccinations,'esa vacuna');if(!vaccine)return;state.vaccineEditing=vaccine;state.vaccineRequestId=vaccine.id;go('vaccine-form');break;}
    case 'delete-vaccine':{
     const vaccine=find(state.vaccinations,'esa vacuna');if(!vaccine)return;

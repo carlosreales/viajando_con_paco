@@ -21,6 +21,11 @@ const MESSAGES=[
  ['DELETE_FAILED','No pudimos eliminarlo. No se cambió nada; inténtalo de nuevo.'],
  ['STORAGE_UNAVAILABLE','No pudimos completar la operación. Inténtalo de nuevo en un momento.'],
  ['WRONG_PASSWORD','La contraseña no es correcta.'],
+ ['PACO_INVALID_HEALTH_DATE','La fecha debe estar entre su nacimiento y hoy.'],
+ ['PACO_INVALID_HEALTH_DUE_DATE','La próxima fecha no puede ser anterior a la del registro.'],
+ ['PACO_HEALTH_LIMIT','Has llegado al máximo de registros de salud para esta mascota.'],
+ ['PLACES_NOT_CONFIGURED','La búsqueda de lugares cercanos no está disponible en este momento.'],
+ ['PLACES_UNAVAILABLE','No pudimos consultar los lugares cercanos. Inténtalo de nuevo en un momento.'],
  ['EMAIL_ALREADY_REGISTERED','Ya existe una cuenta con ese correo. Inicia sesión o recupera tu contraseña.'],
  ['NOT_FOUND','No lo encontramos. Puede que ya se haya eliminado.'],
  ['TRY_LATER','Hay demasiadas operaciones a la vez. Espera un momento e inténtalo de nuevo.']
@@ -97,6 +102,18 @@ export function createBackend(config,injected,createClient){
    return checked(result);
   },
   async deleteVaccination(id){return checked(await client.from('paco_vaccinations').delete().eq('id',id));},
+  async healthRecords(petId){return checked(await client.from('paco_health_records').select('*').eq('pet_id',petId).order('happened_on',{ascending:false}).order('id').limit(1000));},
+  async saveHealthRecord(r,id,editing){
+   const body={title:r.title.trim(),happened_on:r.happenedOn,next_due_on:r.nextDueOn||null,weight:r.weight?Number(String(r.weight).replace(',','.')):null,notes:r.notes||''};
+   if(editing)return checked(await client.from('paco_health_records').update(body).eq('id',id).select().single());
+   const result=await client.from('paco_health_records').insert({...body,id,pet_id:r.petId,kind:r.kind}).select().single();
+   if(result.error?.code==='23505')return checked(await client.from('paco_health_records').select('*').eq('id',id).single());
+   return checked(result);
+  },
+  async deleteHealthRecord(id){return checked(await client.from('paco_health_records').delete().eq('id',id));},
+  async updatePetWeight(id,weight){return checked(await client.from('paco_pets').update({weight}).eq('id',id).select().single());},
+  // La ubicación viaja en el cuerpo de la petición, nunca en la dirección, y el servidor no la guarda.
+  async nearby(kind,lat,lng){return server('POST','/api/places',{headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,lat,lng})});},
   async signedPhoto(path){if(!path)return '';const result=await client.storage.from('paco-photos').createSignedUrl(path,3600);return result.error?'':result.data.signedUrl;},
   // Una sola llamada para todas las fotos del diario, en lugar de una por recuerdo.
   async signedPhotos(paths){
@@ -115,8 +132,8 @@ export function createBackend(config,injected,createClient){
   // Copia completa de los datos del usuario: mascotas, recuerdos y vacunas.
   async exportData(){
    const pets=await this.pets();
-   const items=await Promise.all(pets.map(async pet=>({pet,memories:await this.memories(pet.id),vaccinations:await this.vaccinations(pet.id)})));
-   return {version:2,exportedAt:new Date().toISOString(),items};
+   const items=await Promise.all(pets.map(async pet=>({pet,memories:await this.memories(pet.id),vaccinations:await this.vaccinations(pet.id),health:await this.healthRecords(pet.id)})));
+   return {version:3,exportedAt:new Date().toISOString(),items};
   },
   // Se vuelve a pedir la contraseña antes de un borrado que no se puede deshacer.
   async deleteAccount(email,password){

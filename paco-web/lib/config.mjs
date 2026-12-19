@@ -34,7 +34,10 @@ export function configFrom(env){
   if(!serviceKey.startsWith('sb_')){try{role=JSON.parse(Buffer.from(serviceKey.split('.')[1],'base64url').toString()).role||'';}catch{role='invalid';}}
   if(serviceKey===key||serviceKey.startsWith('sb_publishable_')||(role&&role!=='service_role')){serviceKeyProblem='SERVICE_KEY_IS_NOT_SECRET';serviceKey='';}
  }
- return {port,host,origin,url,key,serviceKey,serviceKeyProblem,ready:!!(url&&key),allowedOrigins:[origin,...extraOrigins],supportEmail,legalName};
+ // Clave de Google Places: solo la usa el servidor para buscar veterinarios y tiendas cercanas. Nunca llega al navegador.
+ const placesKey=String(env.GOOGLE_PLACES_API_KEY||'').trim();
+ if(placesKey&&!/^[A-Za-z0-9_-]{20,120}$/.test(placesKey))throw Error('INVALID_PLACES_KEY');
+ return {port,host,origin,url,key,serviceKey,serviceKeyProblem,placesKey,ready:!!(url&&key),allowedOrigins:[origin,...extraOrigins],supportEmail,legalName};
 }
-export function publicConfig(config){return {configured:config.ready,url:config.ready?config.url:'',publishableKey:config.ready?config.key:'',origin:config.origin,photosEnabled:config.ready&&!!config.serviceKey,supportEmail:config.supportEmail||''};}
+export function publicConfig(config){return {configured:config.ready,url:config.ready?config.url:'',publishableKey:config.ready?config.key:'',origin:config.origin,photosEnabled:config.ready&&!!config.serviceKey,supportEmail:config.supportEmail||'',placesEnabled:config.ready&&!!config.placesKey};}
 

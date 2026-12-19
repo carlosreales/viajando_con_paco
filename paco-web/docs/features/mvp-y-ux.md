@@ -54,3 +54,11 @@ App híbrida con Capacitor: `window.PAWCO_CONFIG.apiBase`, `EXTRA_ORIGINS`, inic
 Trazabilidad: servidor `server.mjs`, `lib/config.mjs` | cliente `src/app.js`, `src/backend.js`, `src/domain.js`, `src/style.css` | páginas `src/*.html` | base de datos `supabase/005_fecha_local.sql` | pruebas `tests/api.test.mjs`, `tests/backend.test.mjs`, `tests/database.test.mjs`, `tests/mobile-shell.test.mjs`, `tests/vaccinations.test.mjs`.
 
 Verificación: `npm run check`, `npm run build`, `npm test` (29 correctas).
+
+## Ampliación del 19 de diciembre de 2026
+
+- **Salud ampliada**: tabla `paco_health_records` (migración 006) con desparasitación, visitas al veterinario, medicación, peso y cuidados. Una sola lista con filtros; el aviso de Inicio considera vacunas, desparasitaciones, revisiones y cuidados. El peso del perfil sigue al registro de peso más reciente.
+- **Cerca de ti**: `POST /api/places` consulta Google Places desde el servidor (clave privada, sesión obligatoria, 6 búsquedas por minuto por usuario). La ubicación viaja en el cuerpo, no se guarda ni se registra. Sin clave, la app ofrece abrir Google Maps.
+- **Razas**: lista propia con búsqueda y botón para abrirla sin teclado.
+- **Registro**: avisa si el correo ya tiene cuenta.
+- Riesgo R-05 Coste de Google Places | cada búsqueda es facturable por encima del cupo gratuito | campos «Pro», límite por usuario y cuota en Google Cloud | `tests/api.test.mjs`.

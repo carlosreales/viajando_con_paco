@@ -45,10 +45,10 @@ function fakeSupabase(){
  }
  return {db,createClient};
 }
-async function withServer(run,env={}){
+async function withServer(run,env={},deps={}){
  const fake=fakeSupabase();
  const config=configFrom({SUPABASE_URL:'https://project.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_example',SUPABASE_SERVICE_ROLE_KEY:'sb_secret_test',APP_ORIGIN:'http://127.0.0.1:4174',...env});
- const server=createServer(config,{createClient:fake.createClient});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const server=createServer(config,{createClient:fake.createClient,...deps});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const base='http://127.0.0.1:'+server.address().port;
  const call=(method,path,{token='token-a',origin=config.origin,headers={},body}={})=>fetch(base+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(origin?{Origin:origin}:{}),...headers},body});
  try{await run({call,db:fake.db,base,config});}finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
@@ -124,4 +124,40 @@ test('Static shell: installable assets, legal pages and security headers',{skip:
   for(const page of ['/terminos','/eliminar-cuenta','/ayuda'])assert.equal((await fetch(base+page)).status,200);
   assert.equal((await fetch(base+'/.env')).status,404);assert.equal((await fetch(base+'/..%2f.env')).status,404);
  },{SUPPORT_EMAIL:'hola@pawco.test',LEGAL_NAME:'Ana & Cía'});
+});
+test('Nearby places: needs a session and a key, keeps the key server-side and returns only what the app shows',async()=>{
+ await withServer(async({call})=>{
+  assert.equal((await call('POST','/api/places',{body:JSON.stringify({kind:'vet',lat:41.39,lng:2.16})})).status,503);
+ });
+ const calls=[];
+ const google=async(url,options)=>{calls.push([url,options]);return {ok:true,status:200,json:async()=>({places:[
+  {id:'far',displayName:{text:'Clínica Lejana'},shortFormattedAddress:'Calle 2',location:{latitude:41.43,longitude:2.16},googleMapsUri:'https://maps.google.com/?cid=2',businessStatus:'OPERATIONAL'},
+  {id:'near',displayName:{text:'Veterinaria Cerca'},shortFormattedAddress:'Calle 1',location:{latitude:41.391,longitude:2.16},googleMapsUri:'https://maps.google.com/?cid=1',businessStatus:'OPERATIONAL',nationalPhoneNumber:'600 000 000'},
+  {id:'closed',displayName:{text:'Cerrada para siempre'},location:{latitude:41.39,longitude:2.16},businessStatus:'CLOSED_PERMANENTLY'},
+  {id:'odd',displayName:{text:'Enlace raro'},location:{latitude:41.40,longitude:2.16},googleMapsUri:'javascript:alert(1)'}
+ ]})};};
+ await withServer(async({call,base})=>{
+  const body=JSON.stringify({kind:'vet',lat:41.39,lng:2.16});
+  assert.equal((await call('POST','/api/places',{token:null,body})).status,401);
+  assert.equal((await call('POST','/api/places',{origin:'https://evil.example',body})).status,403);
+  assert.equal((await call('POST','/api/places',{body:JSON.stringify({kind:'bank',lat:41.39,lng:2.16})})).status,400);
+  assert.equal((await call('POST','/api/places',{body:JSON.stringify({kind:'vet',lat:'x',lng:2.16})})).status,400);
+  assert.equal(calls.length,0);
+  const response=await call('POST','/api/places',{body});assert.equal(response.status,200);
+  const {places}=await response.json();
+  assert.deepEqual(places.map(place=>place.id),['near','odd','far']);
+  assert.deepEqual(Object.keys(places[0]).sort(),['address','distance','id','mapsUrl','name']);
+  assert.ok(places[0].distance>90&&places[0].distance<130);assert.equal(places[1].mapsUrl,'');
+  const [url,options]=calls[0];assert.equal(url,'https://places.googleapis.com/v1/places:searchNearby');
+  assert.equal(options.headers['X-Goog-Api-Key'],'AIzaTestKey_0123456789abcdefghij');
+  assert.doesNotMatch(options.headers['X-Goog-FieldMask'],/Phone|rating|OpeningHours|websiteUri/i);
+  assert.deepEqual(JSON.parse(options.body).includedTypes,['veterinary_care']);
+  const shop=await call('POST','/api/places',{body:JSON.stringify({kind:'shop',lat:41.39,lng:2.16})});assert.equal(shop.status,200);
+  assert.deepEqual(JSON.parse(calls[1][1].body).includedTypes,['pet_store']);
+  const config=await (await fetch(base+'/api/config')).json();assert.equal(config.placesEnabled,true);assert.equal(JSON.stringify(config).includes('AIza'),false);
+  for(let i=0;i<4;i++)assert.equal((await call('POST','/api/places',{body})).status,200);
+  assert.equal((await call('POST','/api/places',{body})).status,429);
+  assert.equal((await call('POST','/api/places',{token:'token-b',body})).status,200);
+ },{GOOGLE_PLACES_API_KEY:'AIzaTestKey_0123456789abcdefghij'},{fetch:google});
+ assert.throws(()=>configFrom({GOOGLE_PLACES_API_KEY:'bad key with spaces'}));
 });

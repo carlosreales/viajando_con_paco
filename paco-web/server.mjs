@@ -20,16 +20,32 @@ const PAGES={'/':'index.html','/privacidad':'privacidad.html','/terminos':'termi
 const LONG_CACHE=new Set(['.ttf','.woff2','.png','.ico','.svg']);
 const TABLES={pet:'paco_pets',memory:'paco_memories'};
 
+// Tipos de lugar de Google para cada búsqueda de «cerca de ti».
+const PLACE_TYPES={vet:['veterinary_care'],shop:['pet_store']};
+// Solo campos del nivel «Pro» de Places: nombre, dirección, posición y enlace a Maps.
+// Teléfono, horario y valoraciones son de un nivel más caro; se consultan abriendo el lugar en Maps.
+const PLACE_FIELDS='places.id,places.displayName,places.shortFormattedAddress,places.location,places.googleMapsUri,places.businessStatus';
+function distanceMeters(a,b){
+ const rad=v=>v*Math.PI/180,dLat=rad(b.lat-a.lat),dLng=rad(b.lng-a.lng);
+ const h=Math.sin(dLat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLng/2)**2;
+ return Math.round(12742000*Math.asin(Math.sqrt(h)));
+}
+async function readJson(req,max=2048){
+ const chunks=[];let total=0;
+ for await(const chunk of req){total+=chunk.length;if(total>max)throw new HttpError(413,'BODY_TOO_LARGE');chunks.push(chunk);}
+ try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new HttpError(400,'INVALID_INPUT');}
+}
+
 class HttpError extends Error{constructor(status,code){super(code);this.status=status;this.code=code;}}
 const escapeHtml=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 export function createServer(config,deps={}){
- const createClient=deps.createClient||supabaseClient;
+ const createClient=deps.createClient||supabaseClient,httpFetch=deps.fetch||fetch;
  const opts={auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}};
  const admin=config.ready&&config.serviceKey?createClient(config.url,config.serviceKey,opts):null;
  const allowed=new Set(config.allowedOrigins||[config.origin]);
  const secure=config.origin.startsWith('https:');
- const uploads=new Map(),hits=new Map(),busyUsers=new Set();let active=0;
+ const uploads=new Map(),hits=new Map(),searches=new Map(),busyUsers=new Set();let active=0;
 
  // Límite por ventana de un minuto. Se evalúa antes de consultar a Supabase para no amplificar tráfico.
  function limited(store,key,max){
@@ -82,15 +98,37 @@ export function createServer(config,deps={}){
   const route=req.method+' '+url.pathname;
   if(route==='GET /api/health')return send(200,{status:'ok'});
   if(route==='GET /api/config')return send(200,publicConfig(config));
-  const known=['POST /api/photos','DELETE /api/photos','DELETE /api/memories','DELETE /api/pets','DELETE /api/account'];
-  const paths=['/api/health','/api/config','/api/photos','/api/memories','/api/pets','/api/account'];
+  const known=['POST /api/photos','DELETE /api/photos','DELETE /api/memories','DELETE /api/pets','DELETE /api/account','POST /api/places'];
+  const paths=['/api/health','/api/config','/api/photos','/api/memories','/api/pets','/api/account','/api/places'];
   if(!known.includes(route))return paths.includes(url.pathname)?send(405,{error:'METHOD_NOT_ALLOWED'}):send(404,{error:'NOT_FOUND'});
-  if(!admin)return send(503,{error:route==='POST /api/photos'?'PHOTOS_NOT_CONFIGURED':'SERVICE_NOT_CONFIGURED'});
+  const places=route==='POST /api/places';
+  if(places&&!(config.ready&&config.placesKey))return send(503,{error:'PLACES_NOT_CONFIGURED'});
+  if(!places&&!admin)return send(503,{error:route==='POST /api/photos'?'PHOTOS_NOT_CONFIGURED':'SERVICE_NOT_CONFIGURED'});
   if(!allowed.has(req.headers.origin))return send(403,{error:'ORIGIN_NOT_ALLOWED'});
   const ip=String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket.remoteAddress||'unknown';
   if(limited(hits,ip,120))return send(429,{error:'TRY_LATER'});
   if(route==='POST /api/photos'&&Number(req.headers['content-length']||0)>MAX_FILE)return send(413,{error:'PHOTO_TOO_LARGE'});
   const {user,client}=await authenticate(req);
+
+  if(places){
+   // Cada búsqueda cuesta dinero en Google: solo usuarios con sesión y con un tope por minuto.
+   // La ubicación llega en el cuerpo (no en la URL), se usa para esta consulta y no se guarda ni se registra.
+   const body=await readJson(req),lat=Number(body.lat),lng=Number(body.lng);
+   if(!PLACE_TYPES[body.kind]||!Number.isFinite(lat)||!Number.isFinite(lng)||Math.abs(lat)>90||Math.abs(lng)>180)return send(400,{error:'INVALID_INPUT'});
+   if(limited(searches,user.id,6))return send(429,{error:'TRY_LATER'});
+   const response=await httpFetch('https://places.googleapis.com/v1/places:searchNearby',{method:'POST',
+    headers:{'Content-Type':'application/json','X-Goog-Api-Key':config.placesKey,'X-Goog-FieldMask':PLACE_FIELDS},
+    body:JSON.stringify({includedTypes:PLACE_TYPES[body.kind],maxResultCount:12,rankPreference:'DISTANCE',languageCode:'es',locationRestriction:{circle:{center:{latitude:lat,longitude:lng},radius:8000}}}),
+    signal:AbortSignal.timeout(8000)}).catch(()=>null);
+   if(!response||!response.ok){console.warn('PLACES_FAILED',response?.status||'network');return send(502,{error:'PLACES_UNAVAILABLE'});}
+   const data=await response.json().catch(()=>({}));
+   const found=(data.places||[]).filter(place=>(!place.businessStatus||place.businessStatus==='OPERATIONAL')&&place.location&&place.displayName?.text).map(place=>({
+    id:String(place.id||''),name:String(place.displayName.text).slice(0,120),address:String(place.shortFormattedAddress||'').slice(0,200),
+    mapsUrl:String(place.googleMapsUri||'').startsWith('https://')?place.googleMapsUri:'',
+    distance:distanceMeters({lat,lng},{lat:place.location.latitude,lng:place.location.longitude})
+   })).sort((x,y)=>x.distance-y.distance);
+   return send(200,{places:found});
+  }
   const id=url.searchParams.get('id'),kind=url.searchParams.get('kind');
 
   if(route==='POST /api/photos'){
@@ -155,7 +193,7 @@ export function createServer(config,deps={}){
   const connect=config.ready?config.url:'';
   res.setHeader('Content-Security-Policy',`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data: ${connect}; connect-src 'self' ${connect}; font-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'`);
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
-  res.setHeader('Permissions-Policy','geolocation=(), microphone=(), payment=(), usb=()');
+  res.setHeader('Permissions-Policy','geolocation=(self), microphone=(), payment=(), usb=()');
   if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
   const send=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try{

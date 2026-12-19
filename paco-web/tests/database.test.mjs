@@ -83,3 +83,33 @@ test('PostgreSQL 005: accepts the local "today" one day ahead of UTC, still reje
   await assert.rejects(as(a,`SELECT public.paco_pet_rules()`),/permission denied/);
  }finally{await db.close();}
 });
+test('PostgreSQL 006: health records are private per owner, validated and removed with the pet',async()=>{
+ const db=new PGlite();
+ try{
+  await db.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS; CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY); CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$; GRANT USAGE ON SCHEMA public,auth TO anon,authenticated,service_role; GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated,anon;`);
+  for(const file of ['001_schema.sql','003_vaccinations.sql','005_fecha_local.sql','006_salud.sql'])await db.exec(await readFile(new URL('../supabase/'+file,import.meta.url),'utf8'));
+  await db.exec(`INSERT INTO auth.users VALUES('${a}'),('${b}');`);
+  async function as(id,sql){await db.exec(`SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','${id}',false);`);try{return await db.query(sql);}finally{await db.exec('RESET ROLE');}}
+  const record='dddddddd-dddd-4ddd-8ddd-dddddddddddd',utc=`(now() AT TIME ZONE 'UTC')::date`;
+  await as(a,`INSERT INTO paco_pets(id,name,species,birth_date) VALUES('${pet}','Paco','DOG','2023-01-01')`);
+  await as(a,`INSERT INTO paco_health_records(id,pet_id,kind,title,happened_on,next_due_on,notes) VALUES('${record}','${pet}','DEWORMING','Pipeta','2024-03-01','2024-06-01','')`);
+  await as(a,`INSERT INTO paco_health_records(pet_id,kind,title,happened_on,weight) VALUES('${pet}','WEIGHT','Peso',${utc}+1,28.5)`);
+  assert.equal((await as(a,'SELECT * FROM paco_health_records')).rows.length,2);
+  assert.equal((await as(b,'SELECT * FROM paco_health_records')).rows.length,0);
+  await assert.rejects(as(b,`INSERT INTO paco_health_records(pet_id,kind,title,happened_on) VALUES('${pet}','CARE','Ajeno','2024-03-01')`),/PACO_NOT_FOUND/);
+  assert.equal((await as(b,`UPDATE paco_health_records SET title='Ajeno' WHERE id='${record}' RETURNING id`)).rows.length,0);
+  assert.equal((await as(b,`DELETE FROM paco_health_records WHERE id='${record}' RETURNING id`)).rows.length,0);
+  await assert.rejects(as(a,`INSERT INTO paco_health_records(pet_id,kind,title,happened_on) VALUES('${pet}','SURGERY','Otro','2024-03-01')`),/check constraint/);
+  await assert.rejects(as(a,`INSERT INTO paco_health_records(pet_id,kind,title,happened_on) VALUES('${pet}','WEIGHT','Peso','2024-03-01')`),/check constraint/);
+  await assert.rejects(as(a,`INSERT INTO paco_health_records(pet_id,kind,title,happened_on) VALUES('${pet}','CARE','Antes de nacer','2022-01-01')`),/PACO_INVALID_HEALTH_DATE/);
+  await assert.rejects(as(a,`INSERT INTO paco_health_records(pet_id,kind,title,happened_on) VALUES('${pet}','CARE','Futuro',${utc}+2)`),/PACO_INVALID_HEALTH_DATE/);
+  await assert.rejects(as(a,`INSERT INTO paco_health_records(pet_id,kind,title,happened_on,next_due_on) VALUES('${pet}','CARE','Orden','2024-03-01','2024-02-01')`),/check constraint|PACO_INVALID_HEALTH_DUE_DATE/);
+  await assert.rejects(as(a,`UPDATE paco_health_records SET kind='CARE' WHERE id='${record}'`),/permission denied/);
+  await assert.rejects(as(a,`INSERT INTO paco_health_records(owner_id,pet_id,kind,title,happened_on) VALUES('${b}','${pet}','CARE','Suplantado','2024-03-01')`),/permission denied/);
+  await as(a,`UPDATE paco_health_records SET title='Pipeta mensual',next_due_on='2024-04-01' WHERE id='${record}'`);
+  assert.equal((await as(a,`SELECT title FROM paco_health_records WHERE id='${record}'`)).rows[0].title,'Pipeta mensual');
+  assert.equal((await as(a,`DELETE FROM paco_health_records WHERE id='${record}' RETURNING id`)).rows.length,1);
+  await db.exec(`DELETE FROM paco_pets WHERE id='${pet}'`);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM paco_health_records')).rows[0].n,0);
+ }finally{await db.close();}
+});

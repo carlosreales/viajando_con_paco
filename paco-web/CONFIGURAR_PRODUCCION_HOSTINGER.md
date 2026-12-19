@@ -16,6 +16,7 @@ En el panel de Hostinger, añade estas variables; no subas un archivo `.env` ni 
 | `SUPABASE_SERVICE_ROLE_KEY` | Clave privada de servidor; sólo en Hostinger. Necesaria para fotos y para eliminar recuerdos, mascotas y cuentas |
 | `SUPPORT_EMAIL` | Correo de soporte que verán los usuarios en Perfil y en las páginas legales |
 | `LEGAL_NAME` | Nombre del responsable que figura en privacidad y términos |
+| `GOOGLE_PLACES_API_KEY` | Opcional. Clave de Google Maps Platform para listar veterinarios y tiendas cercanas dentro de la app. Sin ella se ofrece abrir Google Maps |
 | `EXTRA_ORIGINS` | Vacío en la web. Para la app híbrida: `capacitor://localhost,https://localhost` |
 
 Hostinger puede conectar un proyecto Supabase desde su asistente de base de datos e instalar sus variables automáticamente. Confirma que los nombres coincidan con esta tabla y que la clave de servicio quede privada.
@@ -46,3 +47,14 @@ Usa el dominio exacto de producción. Supabase usa estas direcciones para confir
 Ejecuta una vez `supabase/005_fecha_local.sql` en el editor SQL de Supabase. Corrige el rechazo de fechas «de hoy» en zonas horarias por delante de UTC y no modifica tablas ni datos.
 
 Si falla la primera publicación, revisa los registros del deployment y el estado de **Deployments** en Hostinger. No edites manualmente `public_html`, porque Hostinger lo regenera al desplegar.
+
+Ejecuta también `supabase/006_salud.sql`: crea la tabla de registros de salud (desparasitación, veterinario, medicación, peso y cuidados). Mientras no exista, la app sigue funcionando solo con vacunas.
+
+## Veterinarios y tiendas cercanas (Google Places)
+
+1. En Google Cloud Console crea o elige un proyecto y activa la facturación.
+2. Activa **Places API (New)**.
+3. En **Credenciales** crea una clave de API y restríngela a esa API. La clave la usa solo el servidor; no la pegues en el código.
+4. Añádela en Hostinger como `GOOGLE_PLACES_API_KEY` y reinicia.
+
+Costes y límites: la app pide solo campos del nivel «Pro» de Places (nombre, dirección, posición y enlace a Maps), que tiene un cupo gratuito mensual; revisa la tarifa vigente en la página de precios de Google Maps Platform. El servidor exige sesión iniciada y limita a 6 búsquedas por minuto por usuario. Conviene fijar además una cuota diaria y una alerta de presupuesto en Google Cloud.
