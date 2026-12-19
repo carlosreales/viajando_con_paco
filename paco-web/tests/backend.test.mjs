@@ -67,3 +67,10 @@ test('Export includes vaccinations; diary photos are signed in one batch',async(
  const urls=await api.signedPhotos(['a.jpg',null,'b.jpg','a.jpg']);assert.equal(batches,1);assert.deepEqual(urls,{'a.jpg':'signed:a.jpg','b.jpg':'signed:b.jpg'});
  assert.deepEqual(await api.signedPhotos([null]),{});assert.equal(batches,1);
 });
+test('Registering an email that already has a confirmed account says so instead of promising an email',async()=>{
+ const api=createBackend({}, {auth:{signUp:async()=>({data:{user:{id:'x',identities:[]},session:null},error:null})}});
+ await assert.rejects(api.register('a@example.com','password-123'),/EMAIL_ALREADY_REGISTERED/);
+ assert.match(message(Error('EMAIL_ALREADY_REGISTERED')),/Ya existe una cuenta/);
+ const fresh=createBackend({}, {auth:{signUp:async()=>({data:{user:{id:'x',identities:[{id:'i'}]},session:null},error:null})}});
+ assert.equal((await fresh.register('b@example.com','password-123')).user.id,'x');
+});

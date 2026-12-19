@@ -83,18 +83,35 @@ function petForm(){
  return (first?'':backButton())+heading(p?'Editar a '+esc(p.name):first?'¿Cómo se llama tu mascota?':'Nueva mascota',p?'':'Con el nombre y la edad es suficiente. Lo demás puedes completarlo después.')
   +'<form id="pet" novalidate>'+field('name','Nombre','text',p?.name||'','required maxlength="80" autocomplete="off" autocapitalize="words"')
   +'<fieldset class="choice-group"><legend class="field-label">¿Qué es?</legend><div class="choices">'+Object.entries(SPECIES).map(([v,l])=>'<label class="choice"><input type="radio" name="species" value="'+v+'" '+(species===v?'checked':'')+'><span>'+l+'</span></label>').join('')+'</div></fieldset>'
+  +'<div id="breed-field">'+breedField(species,p?.breed||'')+'</div>'
   +'<div data-birth="exact">'+field('birthDate','Fecha de nacimiento','date',p?.birth_date||'','max="'+today()+'"')+'</div>'
   +'<div data-birth="approx" hidden><span class="field-label">¿Qué edad tiene más o menos?</span><div class="two-fields">'+field('ageYears','Años','number','','min="0" max="40" step="1" inputmode="numeric"')+field('ageMonths','Meses','number','','min="0" max="11" step="1" inputmode="numeric"')+'</div></div>'
   +'<label class="check"><input name="estimated" type="checkbox" '+(p?.estimated?'checked':'')+'><span>No sé la fecha exacta</span></label>'
-  +'<details class="optional-details" '+(p?'open':'')+'><summary>Más detalles (opcional)</summary><div id="breed-field">'+breedField(species,p?.breed||'')+'</div><div class="two-fields">'+field('weight','Peso en kg','text',p?.weight?String(p.weight).replace('.',','):'','inputmode="decimal" maxlength="6"')
+  +'<details class="optional-details" '+(p?'open':'')+'><summary>Peso y sexo (opcional)</summary><div class="two-fields">'+field('weight','Peso en kg','text',p?.weight?String(p.weight).replace('.',','):'','inputmode="decimal" maxlength="6"')
   +'<label class="field"><span class="field-label">Sexo</span><select name="gender">'+[['UNKNOWN','No lo sé'],['MALE','Macho'],['FEMALE','Hembra']].map(([v,l])=>'<option value="'+v+'" '+(p?.gender===v?'selected':'')+'>'+l+'</option>').join('')+'</select></label></div></details>'
   +photoField(p?.photo||'','pet',p?.id)+alerts()+submit(p?'Guardar cambios':'Guardar')+'</form>'
   +(p?'<div class="danger-zone"><button class="text-button danger" data-action="delete-pet">Eliminar a '+esc(p.name)+'</button></div>':'');
 }
 function breedField(species,current=''){
  const breeds=breedsForSpecies(species);
- return field('breed',breeds.length?'Raza':'Raza o tipo','text',current,'maxlength="80" autocomplete="off"'+(breeds.length?' list="breed-list"':''),breeds.length?'Empieza a escribir y elige de la lista, o escribe la tuya.':'')
-  +(breeds.length?'<datalist id="breed-list">'+breeds.map(b=>'<option value="'+esc(b)+'">').join('')+'</datalist>':'');
+ if(!breeds.length)return field('breed','Raza o tipo','text',current,'maxlength="80" autocomplete="off"');
+ return '<div class="breed-picker">'+field('breed','Raza','text',current,'maxlength="80" autocomplete="off" autocorrect="off" role="combobox" aria-expanded="false" aria-controls="breed-options" placeholder="Buscar raza…"','Opcional. Toca para ver la lista; si no aparece la suya, escríbela.')
+  +'<ul class="breed-options" id="breed-options" role="listbox" aria-label="Razas" hidden></ul></div>';
+}
+const plain=text=>String(text).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+function showBreedOptions(input){
+ const list=document.querySelector('#breed-options');if(!list)return;
+ const species=document.querySelector('#pet [name=species]:checked')?.value||'DOG',query=plain(input.value.trim());
+ const all=breedsForSpecies(species),matches=query?all.filter(b=>plain(b).includes(query)):all;
+ // Primero las que empiezan por lo escrito; así «lab» muestra Labrador antes que otras coincidencias.
+ matches.sort((x,y)=>Number(plain(y).startsWith(query))-Number(plain(x).startsWith(query)));
+ list.innerHTML=matches.length?matches.map(b=>'<li role="option"><button type="button" class="breed-option" data-breed="'+esc(b)+'">'+esc(b)+'</button></li>').join('')
+  :'<li class="breed-empty">No está en la lista. Se guardará tal como la escribiste.</li>';
+ list.hidden=false;list.scrollTop=0;input.setAttribute('aria-expanded','true');
+}
+function hideBreedOptions(){
+ const list=document.querySelector('#breed-options');if(!list||list.hidden)return;
+ list.hidden=true;document.querySelector('#pet [name=breed]')?.setAttribute('aria-expanded','false');
 }
 function memoryCard(m,compact=false){
  const age=ageLabel(state.pet.birth_date,m.event_date);
@@ -329,7 +346,15 @@ app.addEventListener('submit',event=>{
    catch{showError(null,'No pudimos iniciar sesión. Revisa el correo y la contraseña. Si acabas de crear la cuenta, confirma primero tu correo.');return;}
    form.reset();await load();
   }
-  if(form.id==='register'){state.email=email;await api.register(email,String(data.get('password')));form.reset();state.purpose='signup';state.lastSend=Date.now();go('confirm');}
+  if(form.id==='register'){
+   state.email=email;
+   try{await api.register(email,String(data.get('password')));}
+   catch(e){
+    if(!String(e?.message).includes('EMAIL_ALREADY_REGISTERED'))throw e;
+    form.reset();go('login',{error:'Ya existe una cuenta con ese correo. Inicia sesión aquí o pulsa «Olvidé mi contraseña».'});return;
+   }
+   form.reset();state.purpose='signup';state.lastSend=Date.now();go('confirm');
+  }
   if(form.id==='forgot'){state.email=email;await api.recover(email);state.purpose='recovery';state.lastSend=Date.now();go('recovery-sent');}
   if(form.id==='reset'){
    if(!state.recovery){showError(null,'Abre primero el enlace de recuperación que te enviamos por correo.');return;}
@@ -368,6 +393,7 @@ app.addEventListener('submit',event=>{
 });
 app.addEventListener('click',event=>{
  const b=event.target.closest('button');if(!b||state.busy)return;
+ if(b.dataset.breed){const input=document.querySelector('#pet [name=breed]');input.value=b.dataset.breed;hideBreedOptions();return;}
  if(b.dataset.show){const input=document.querySelector('[name="'+b.dataset.show+'"]');input.type=input.type==='password'?'text':'password';b.textContent=input.type==='password'?'Mostrar':'Ocultar';return;}
  if(b.dataset.screen){go(b.dataset.screen);return;}
  if(b.dataset.tab){const fromHome=state.screen==='home'&&state.tab==='home';go('home',{tab:b.dataset.tab,replace:!fromHome});return;}
@@ -434,9 +460,17 @@ app.addEventListener('change',event=>{
  const target=event.target;
  if(target.id==='pet-selector'){const id=target.value;busy(null,async()=>{state.pet=state.pets.find(p=>p.id===id);await loadPet({tab:state.tab});});return;}
  if(target.name==='photo'){previewPhoto(target);return;}
- if(target.name==='species'){const current=document.querySelector('#pet [name=breed]')?.value||'';document.querySelector('#breed-field').innerHTML=breedField(target.value,current);return;}
+ if(target.name==='species'){document.querySelector('#breed-field').innerHTML=breedField(target.value,'');return;}
  if(target.name==='estimated'||target.name==='birthDate')syncBirthFields();
 });
+
+app.addEventListener('input',event=>{if(event.target.name==='breed'&&event.target.closest('.breed-picker'))showBreedOptions(event.target);});
+app.addEventListener('focusin',event=>{
+ const target=event.target;
+ if(target.name==='breed'&&target.closest('.breed-picker'))showBreedOptions(target);
+ else if(!target.closest?.('.breed-picker'))hideBreedOptions();
+});
+app.addEventListener('keydown',event=>{if(event.key==='Escape')hideBreedOptions();});
 
 /* ---------- Arranque ---------- */
 function authRedirectOrigin(fallback){

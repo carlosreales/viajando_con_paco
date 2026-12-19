@@ -11,4 +11,6 @@ test('el catálogo separa razas de perro y gato y conserva la salida manual',()=
  assert.equal(breedsForSpecies('CAT'),CAT_BREEDS);
  assert.deepEqual(breedsForSpecies('OTHER'),[]);
  assert.equal(BREED_OTHER,'__OTHER_BREED__');
+ assert.equal(DOG_BREEDS[0],'Mestizo');assert.equal(CAT_BREEDS[0],'Mestizo');
+ for(const name of [...DOG_BREEDS,...CAT_BREEDS])assert.equal(name,name.trim());
 });

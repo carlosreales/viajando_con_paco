@@ -21,6 +21,7 @@ const MESSAGES=[
  ['DELETE_FAILED','No pudimos eliminarlo. No se cambió nada; inténtalo de nuevo.'],
  ['STORAGE_UNAVAILABLE','No pudimos completar la operación. Inténtalo de nuevo en un momento.'],
  ['WRONG_PASSWORD','La contraseña no es correcta.'],
+ ['EMAIL_ALREADY_REGISTERED','Ya existe una cuenta con ese correo. Inicia sesión o recupera tu contraseña.'],
  ['NOT_FOUND','No lo encontramos. Puede que ya se haya eliminado.'],
  ['TRY_LATER','Hay demasiadas operaciones a la vez. Espera un momento e inténtalo de nuevo.']
 ];
@@ -56,6 +57,10 @@ export function createBackend(config,injected,createClient){
   async register(email,password){
    const result=await client.auth.signUp({email,password,options:{emailRedirectTo:authRedirect(config)}});
    if(result.data?.session){await client.auth.signOut();throw Error('EMAIL_CONFIRMATION_REQUIRED');}
+   // Para un correo ya registrado y confirmado, Supabase responde "bien" con un usuario sin identidades y no envía nada.
+   // Se avisa a la persona en lugar de dejarla esperando un correo que nunca llegará.
+   const identities=result.data?.user?.identities;
+   if(!result.error&&Array.isArray(identities)&&identities.length===0)throw Error('EMAIL_ALREADY_REGISTERED');
    return checked(result);
   },
   async verify(email,token,purpose){return checked(await client.auth.verifyOtp({email,token,type:purpose==='recovery'?'recovery':'signup'}));},

@@ -96,6 +96,15 @@ input[type=date]{min-width:0}
 .optional-details[open] summary::after{content:'–'}
 .optional-details[open]{padding-bottom:10px}
 
+/* Razas: lista propia con búsqueda (el desplegable nativo no se ve en iPhone) */
+.breed-picker{position:relative}
+.breed-picker .field{margin-bottom:0}
+.breed-options{list-style:none;max-height:264px;overflow-y:auto;-webkit-overflow-scrolling:touch;margin-top:6px;background:var(--tarjeta);border:1.5px solid var(--collar);border-radius:12px;box-shadow:0 10px 24px #1b2c441f}
+.breed-options li+li{border-top:1px solid var(--linea)}
+.breed-option{display:block;width:100%;min-height:var(--toque);padding:11px 14px;text-align:left;font-size:17px}
+.breed-option:hover,.breed-option:focus-visible{background:var(--cielo)}
+.breed-empty{padding:14px;color:var(--texto-suave);font-size:16px}
+
 /* Fotos */
 .photo-field{display:grid;gap:10px;margin:20px 0}
 .photo-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
