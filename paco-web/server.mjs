@@ -12,12 +12,13 @@ const BUCKET='paco-photos';
 const TYPES={
  '.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8',
  '.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.ttf':'font/ttf','.woff2':'font/woff2',
- '.webmanifest':'application/manifest+json; charset=utf-8','.txt':'text/plain; charset=utf-8'
+ '.webmanifest':'application/manifest+json; charset=utf-8','.txt':'text/plain; charset=utf-8',
+ '.json':'application/json; charset=utf-8','.bin':'application/octet-stream'
 };
 // Direcciones legibles para las páginas públicas que exigen las tiendas de aplicaciones.
 const PAGES={'/':'index.html','/privacidad':'privacidad.html','/terminos':'terminos.html','/eliminar-cuenta':'eliminar-cuenta.html','/ayuda':'ayuda.html'};
 // Los archivos estables se guardan una semana; el resto se revalida con ETag en cada visita.
-const LONG_CACHE=new Set(['.ttf','.woff2','.png','.ico','.svg']);
+const LONG_CACHE=new Set(['.ttf','.woff2','.png','.ico','.svg','.bin']);
 const TABLES={pet:'paco_pets',memory:'paco_memories'};
 
 // Tipos de lugar de Google para cada búsqueda de «cerca de ti».
@@ -133,7 +134,7 @@ export function createServer(config,deps={}){
 
   if(route==='POST /api/photos'){
    const record=await ownedRecord(client,user,kind,id);
-   if(busyUsers.has(user.id)||active>=4||limited(uploads,user.id,10))return send(429,{error:'TRY_LATER'});
+   if(busyUsers.has(user.id)||active>=4||limited(uploads,user.id,40))return send(429,{error:'TRY_LATER'});
    busyUsers.add(user.id);active++;
    try{
     const bytes=await normalizePhoto(await readLimited(req));

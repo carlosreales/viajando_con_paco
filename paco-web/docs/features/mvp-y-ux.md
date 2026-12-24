@@ -62,3 +62,12 @@ Verificación: `npm run check`, `npm run build`, `npm test` (29 correctas).
 - **Razas**: lista propia con búsqueda y botón para abrirla sin teclado.
 - **Registro**: avisa si el correo ya tiene cuenta.
 - Riesgo R-05 Coste de Google Places | cada búsqueda es facturable por encima del cupo gratuito | campos «Pro», límite por usuario y cuota en Google Cloud | `tests/api.test.mjs`.
+
+## Ampliación del 24 de diciembre de 2026: añadir varias fotos
+
+- **Qué hace**: en Diario, «Añadir varias fotos que ya tengo». El usuario elige hasta 30 fotos; la app marca las que parecen de una mascota y guarda cada una como un recuerdo con la fecha en que se tomó (EXIF; si falta, la del archivo; nunca futura).
+- **Detección en el dispositivo**: `src/detector.js` (TensorFlow.js + COCO-SSD) se descarga solo al usarla, unos 5 MB la primera vez. El modelo vive en `src/models/coco-ssd` (ver su `LEEME.md`) y se sirve desde el propio dominio: las fotos no se envían a ningún servidor para analizarlas.
+- **Límites conocidos**: reconoce perros y gatos; para «otra mascota» no se analiza y el usuario elige a mano. La especie detectada es orientativa (un perro muy peludo puede salir como gato), por eso la etiqueta dice solo «Mascota». Las fotos anteriores al nacimiento registrado no se pueden guardar.
+- **Si algo falla**: sin detector, la carga funciona con selección manual. Si una foto no se sube, su recuerdo se retira y se informa de cuántas fallaron.
+- El tope de subidas por usuario pasa de 10 a 40 por minuto para permitir una tanda.
+- Pendiente para la app híbrida: revisar la galería con permiso y agrupar por mascota.

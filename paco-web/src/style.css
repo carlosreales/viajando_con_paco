@@ -120,6 +120,18 @@ input[type=date]{min-width:0}
 .photo-file-name{font-size:15px;line-height:1.35;color:var(--texto-suave)}
 .photo-status{margin:0}
 
+/* Varias fotos */
+.bulk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0 6px}
+.bulk-item{position:relative;display:block;aspect-ratio:1;border-radius:12px;overflow:hidden;background:var(--cielo);cursor:pointer;border:3px solid transparent}
+.bulk-item:has(input:checked){border-color:var(--collar)}
+.bulk-item img{width:100%;height:100%;object-fit:cover;display:block}
+.bulk-item input{position:absolute;top:6px;left:6px;width:28px;height:28px;margin:0;accent-color:var(--collar);z-index:1}
+.bulk-item:has(input:not(:checked)) img{opacity:.45}
+.bulk-item.blocked{cursor:not-allowed}
+.bulk-date{position:absolute;left:0;right:0;bottom:0;padding:14px 6px 4px;background:linear-gradient(transparent,#000000b3);color:#fff;font-size:13px;font-weight:600;line-height:1.2;text-align:center}
+.bulk-tag{position:absolute;top:6px;right:6px;padding:3px 8px;border-radius:999px;background:var(--sol);color:var(--marron);font-size:13px;font-weight:700}
+@media(min-width:560px){.bulk-grid{grid-template-columns:repeat(4,1fr)}}
+
 /* Acceso */
 .auth-shell{min-height:100dvh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;padding:20px;max-width:1400px;margin:auto}
 .story{position:relative;overflow:hidden;display:flex;flex-direction:column;padding:40px;border-radius:22px;background:var(--collar);color:#fff}

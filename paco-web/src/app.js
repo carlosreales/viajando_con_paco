@@ -2,10 +2,12 @@ import {createClient} from '@supabase/supabase-js';
 import {createBackend,isUnauthenticated,message} from './backend.js';
 import {petError,today,ageLabel,vaccineError,vaccineReminder,formatDate,formatWeight,birthFromAge,HEALTH_KINDS,healthError,formatDistance,escapeHtml as esc} from './domain.js';
 import {breedsForSpecies} from './breeds.js';
+import {exifDate,photoDate} from './exif.js';
 
 const app=document.querySelector('#app');
 // En la web la API vive en el mismo dominio. La app híbrida define window.PAWCO_CONFIG.apiBase.
 const API_BASE=(window.PAWCO_CONFIG&&window.PAWCO_CONFIG.apiBase)||'';
+const BULK_MAX=30;
 const AUTH_SCREENS=['welcome','login','register','forgot','confirm','recovery-sent'];
 const TABS=['home','diary','health','profile'];
 const SPECIES={DOG:'Perro',CAT:'Gato',OTHER:'Otra mascota'};
@@ -14,7 +16,8 @@ const state={
  email:'',purpose:'signup',busy:false,error:'',notice:'',lastSend:0,recovery:false,signedAt:0,
  petEditing:null,petRequestId:null,memoryEditing:null,memoryRequestId:null,memoryTitle:'',vaccineEditing:null,vaccineRequestId:null,
  health:[],healthAvailable:true,healthFilter:'ALL',healthKind:null,healthEditing:null,healthRequestId:null,
- nearbyKind:'vet',nearbyStatus:'idle',nearbyPlaces:[]
+ nearbyKind:'vet',nearbyStatus:'idle',nearbyPlaces:[],
+ bulk:{items:[],phase:'pick',summary:''}
 };
 let api,config;
 
@@ -154,14 +157,30 @@ function home(){
   +'<section class="home-section"><div class="section-head"><h2>Cerca de ti</h2></div><div class="near-buttons"><button class="near-button" data-action="nearby" data-kind="vet">'+icon('pin')+'Veterinarios</button><button class="near-button" data-action="nearby" data-kind="shop">'+icon('pin')+'Tiendas de mascotas</button></div></section>';
 }
 function diary(){
- if(!state.memories.length)return heading('Diario','Aquí verás los recuerdos de '+esc(state.pet.name)+', del más reciente al más antiguo.')+alerts()+'<section class="empty"><h2>Todavía no hay recuerdos</h2><p>Guarda el primero: una foto, una fecha y unas palabras.</p><button class="primary" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button></section>';
+ if(!state.memories.length)return heading('Diario','Aquí verás los recuerdos de '+esc(state.pet.name)+', del más reciente al más antiguo.')+alerts()+'<section class="empty"><h2>Todavía no hay recuerdos</h2><p>Guarda el primero: una foto, una fecha y unas palabras.</p><button class="primary" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button>'+bulkButton()+'</section>';
  let month='';
  const list=state.memories.map(m=>{
   const current=formatDate(m.event_date,'month'),head=current!==month?'<h2 class="month-heading">'+esc(current[0].toUpperCase()+current.slice(1))+'</h2>':'';
   month=current;return head+memoryCard(m);
  }).join('');
- return heading('Diario')+alerts()+'<button class="primary" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button><div class="timeline">'+list+'</div>';
+ return heading('Diario')+alerts()+'<button class="primary" data-action="new-memory">'+icon('plus')+'Guardar un recuerdo</button>'+bulkButton()+'<div class="timeline">'+list+'</div>';
 }
+const bulkButton=()=>config.photosEnabled?'<button class="secondary" data-action="bulk">'+icon('camera')+'Añadir varias fotos que ya tengo</button>':'';
+// Carga de varias fotos: cada una se guarda como un recuerdo con la fecha en que se tomó.
+function bulkScreen(){
+ const b=state.bulk,name=esc(state.pet.name);
+ if(b.phase==='pick')return backButton()+heading('Añadir varias fotos','Elige fotos de '+name+' que ya tengas. Cada una se guardará como un recuerdo con la fecha en que se tomó.')+alerts()
+  +'<input class="photo-input" id="bulk-input" type="file" accept="image/*" multiple><label class="photo-picker" for="bulk-input">'+icon('camera')+'<span>Elegir fotos</span></label>'
+  +'<p class="field-hint">Hasta '+BULK_MAX+' fotos por tanda. '+(canDetect()?'Buscaremos en tu teléfono cuáles son de una mascota; las fotos no se envían a ningún sitio para analizarlas.':'Podrás revisar la selección antes de guardar.')+'</p>';
+ const count=b.items.filter(item=>item.selected).length;
+ return backButton()+heading('Revisa las fotos')+alerts()+'<p class="info-note" id="bulk-summary" role="status">'+esc(b.summary)+'</p>'
+  +'<form id="bulk" novalidate><div class="bulk-grid">'+b.items.map((item,i)=>'<label class="bulk-item'+(item.blocked?' blocked':'')+'"><input type="checkbox" data-bulk="'+i+'" '+(item.selected?'checked':'')+' '+(item.blocked?'disabled':'')+'><img src="'+esc(item.url)+'" alt="Foto '+(i+1)+'"><span class="bulk-date">'+esc(item.blocked?'Anterior a su nacimiento':formatDate(item.date,'short'))+'</span><span class="bulk-tag" '+(item.pet?'':'hidden')+'>Mascota</span></label>').join('')+'</div>'
+  +field('title','Título para estos recuerdos','text','Un día con '+state.pet.name,'required maxlength="100" autocapitalize="sentences"','Podrás cambiar el título y la fecha de cada uno después, desde el Diario.')
+  +'<p class="field-hint" id="bulk-progress" role="status"></p><button class="primary" type="submit" id="bulk-save" data-label="'+saveLabel(count)+'" '+(count?'':'disabled')+'>'+saveLabel(count)+'</button></form>';
+}
+const saveLabel=count=>count===1?'Guardar 1 recuerdo':'Guardar '+count+' recuerdos';
+// El modelo reconoce bien perros y gatos; para otras especies se deja elegir a mano.
+const canDetect=()=>['DOG','CAT'].includes(state.pet?.species);
 function memoryForm(){
  const m=state.memoryEditing;
  return backButton()+heading(m?'Editar recuerdo':'Nuevo recuerdo')+'<form id="memory" novalidate>'
@@ -263,7 +282,7 @@ function render(){
  else if(s==='loading')app.innerHTML=authLayout('<p class="loading" role="status">Cargando…</p>',false);
  else if(s==='load-error')app.innerHTML=statusScreen('No pudimos cargar tus datos','Revisa tu conexión e inténtalo de nuevo.','<button class="primary" data-action="refresh">Reintentar</button><button class="secondary" data-action="logout">Cerrar sesión</button>');
  else{
-  const content=s==='pet-form'?petForm():s==='memory-form'?memoryForm():s==='vaccine-form'?vaccineForm():s==='health-kind'?healthKindScreen():s==='health-form'?healthForm():s==='nearby'?nearbyScreen():s==='delete-account'?deleteAccount():s==='home'?({home,diary,health,profile}[state.tab])():null;
+  const content=s==='pet-form'?petForm():s==='memory-form'?memoryForm():s==='vaccine-form'?vaccineForm():s==='health-kind'?healthKindScreen():s==='health-form'?healthForm():s==='nearby'?nearbyScreen():s==='bulk'?bulkScreen():s==='delete-account'?deleteAccount():s==='home'?({home,diary,health,profile}[state.tab])():null;
   app.innerHTML=content?shell(content):auth();
  }
  syncBirthFields();
@@ -302,7 +321,7 @@ function confirmDialog({title,body,confirmLabel,danger=false}){
  });
 }
 function showError(error,text){state.error=text||message(error);const e=document.querySelector('#error');if(e){e.textContent=state.error;e.hidden=false;e.scrollIntoView({block:'nearest'});}else render();}
-function clearPrivate(){Object.assign(state,{user:null,pets:[],pet:null,memories:[],vaccinations:[],health:[],healthFilter:'ALL',healthEditing:null,nearbyPlaces:[],nearbyStatus:'idle',email:'',recovery:false,petEditing:null,memoryEditing:null,vaccineEditing:null});}
+function clearPrivate(){resetBulk();Object.assign(state,{user:null,pets:[],pet:null,memories:[],vaccinations:[],health:[],healthFilter:'ALL',healthEditing:null,nearbyPlaces:[],nearbyStatus:'idle',email:'',recovery:false,petEditing:null,memoryEditing:null,vaccineEditing:null});}
 function sessionEnded(){clearPrivate();go('login',{replace:true,notice:'Tu sesión terminó. Inicia sesión para continuar.'});}
 
 /* ---------- Datos ---------- */
@@ -358,6 +377,87 @@ function locate(){
   if(!navigator.geolocation){reject(Error('GEO_UNSUPPORTED'));return;}
   navigator.geolocation.getCurrentPosition(position=>resolve(position.coords),()=>reject(Error('GEO_DENIED')),{enableHighAccuracy:false,timeout:12000,maximumAge:300000});
  });
+}
+
+/* ---------- Carga de varias fotos ---------- */
+function resetBulk(){
+ for(const item of state.bulk.items)URL.revokeObjectURL(item.url);
+ state.bulk={items:[],phase:'pick',summary:''};
+}
+let detectorPromise=null;
+// El detector (unos 5 MB) se descarga solo la primera vez que hace falta y queda en la caché del navegador.
+function loadDetector(){
+ detectorPromise||=import(/* se carga aparte, bajo demanda */ API_BASE+'/detector.js').then(module=>module.createDetector(API_BASE+'/models/coco-ssd/model.json')).catch(()=>{detectorPromise=null;return null;});
+ return detectorPromise;
+}
+async function smallCanvas(file){
+ const bitmap=await createImageBitmap(file),scale=Math.min(1,640/Math.max(bitmap.width,bitmap.height));
+ const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+ canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close?.();
+ return canvas;
+}
+function bulkSummary(text){state.bulk.summary=text;const e=document.querySelector('#bulk-summary');if(e)e.textContent=text;}
+function refreshBulkCount(){
+ const count=state.bulk.items.filter(item=>item.selected).length,button=document.querySelector('#bulk-save');
+ if(button&&!state.busy){button.textContent=saveLabel(count);button.dataset.label=saveLabel(count);button.disabled=!count;}
+}
+async function chooseBulk(files){
+ resetBulk();
+ const images=[...files].filter(file=>file.type.startsWith('image/')||/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name));
+ if(!images.length){showError(null,'Elige al menos una foto.');return;}
+ const now=today(),birth=state.pet.birth_date;
+ for(const file of images.slice(0,BULK_MAX)){
+  let exif='';try{exif=exifDate(await file.slice(0,262144).arrayBuffer());}catch{/* sin fecha */}
+  const date=photoDate(exif,file.lastModified,now),blocked=date<birth;
+  state.bulk.items.push({id:crypto.randomUUID(),file,url:URL.createObjectURL(file),date,blocked,selected:!blocked,pet:false});
+ }
+ const extra=images.length>BULK_MAX?' Elegiste '+images.length+'; en esta tanda van las primeras '+BULK_MAX+'.':'';
+ state.bulk.phase='review';state.bulk.summary=(canDetect()?'Buscando mascotas en tus fotos…':'Revisa la selección y pulsa guardar.')+extra;
+ state.error='';render();
+ if(canDetect())analyseBulk(state.bulk,extra);
+}
+// Analiza las fotos una a una en el propio dispositivo y marca las que parecen de una mascota.
+async function analyseBulk(batch,extra){
+ const detector=await loadDetector();
+ if(state.bulk!==batch||batch.phase!=='review')return;
+ if(!detector){bulkSummary('No pudimos analizar las fotos automáticamente. Revisa tú la selección.'+extra);return;}
+ const usable=batch.items.filter(item=>!item.blocked);let done=0;
+ for(const item of usable){
+  try{item.pet=Boolean(await detector.detect(await smallCanvas(item.file)));}catch{item.pet=null;}
+  if(state.bulk!==batch||batch.phase!=='review')return;
+  done++;bulkSummary('Buscando mascotas en tus fotos… '+done+' de '+usable.length+extra);
+  const tag=document.querySelector('[data-bulk="'+batch.items.indexOf(item)+'"]')?.closest('.bulk-item')?.querySelector('.bulk-tag');
+  if(tag)tag.hidden=!item.pet;
+ }
+ const withPet=usable.filter(item=>item.pet).length;
+ if(!withPet){bulkSummary('No reconocimos ninguna mascota en estas fotos. Quedan todas marcadas: quita las que no quieras.'+extra);return;}
+ // Solo se desmarcan las fotos analizadas sin mascota; las que no se pudieron leer se dejan a criterio del usuario.
+ for(const item of usable)if(item.pet===false){item.selected=false;const box=document.querySelector('[data-bulk="'+batch.items.indexOf(item)+'"]');if(box)box.checked=false;}
+ refreshBulkCount();
+ bulkSummary((withPet===usable.length?'Todas parecen fotos de una mascota.':'Encontramos una mascota en '+withPet+' de '+usable.length+' fotos y dejamos marcadas solo esas.')+' Revisa la selección antes de guardar.'+extra);
+}
+async function saveBulk(title){
+ const batch=state.bulk,chosen=batch.items.filter(item=>item.selected&&!item.blocked),progress=document.querySelector('#bulk-progress');
+ batch.phase='saving';let saved=0,failed=0,stopped='';
+ for(const item of chosen){
+  if(progress)progress.textContent='Guardando '+(saved+failed+1)+' de '+chosen.length+'… No cierres esta pantalla.';
+  let created=false;
+  try{
+   const photo=await preparePhoto(item.file);
+   await api.saveMemory({title,date:item.date,note:'',petId:state.pet.id},item.id,false);created=true;
+   await api.upload('memory',item.id,photo);saved++;
+  }catch(e){
+   if(isUnauthenticated(e))throw e;
+   // Un recuerdo creado sin su foto no sirve aquí: se retira para no dejar entradas vacías.
+   if(created)await api.deleteMemory(item.id).catch(()=>{});
+   failed++;
+   if(String(e?.message).includes('PACO_MEMORY_LIMIT')){stopped=' '+message(e);break;}
+  }
+ }
+ resetBulk();
+ const notice=saved?(saved===1?'1 recuerdo guardado.':saved+' recuerdos guardados.'):'';
+ const error=failed?(failed===1?'1 foto no se pudo guardar.':failed+' fotos no se pudieron guardar.')+(stopped||' Puedes intentarlo de nuevo con esas.'):'';
+ await loadPet({notice,error,tab:'diary'});
 }
 
 /* ---------- Fotos ---------- */
@@ -468,6 +568,11 @@ app.addEventListener('submit',event=>{
    if(state.healthFilter!=='ALL'&&state.healthFilter!==kind)state.healthFilter='ALL';
    await (kind==='WEIGHT'?load({silent:true}).then(()=>{if(state.screen==='home'){state.tab='health';state.notice='Guardado.';render();}}):loadPet({notice:'Guardado.',tab:'health'}));
   }
+  if(form.id==='bulk'){
+   const title=String(data.get('title')||'').trim();if(!title){showError(null,'Escribe un título para estos recuerdos.');return;}
+   if(!state.bulk.items.some(item=>item.selected&&!item.blocked)){showError(null,'Marca al menos una foto.');return;}
+   await saveBulk(title);
+  }
   if(form.id==='delete-account'){
    const ok=await confirmDialog({title:'¿Eliminar tu cuenta?',body:'Se borrará todo para siempre. Esta acción no se puede deshacer.',confirmLabel:'Sí, eliminar',danger:true});
    if(!ok)return;
@@ -534,6 +639,7 @@ app.addEventListener('click',event=>{
     else{state.memoryEditing=null;await loadPet({notice:'Foto quitada.',tab:'diary'});}
     break;
    }
+   case 'bulk':resetBulk();go('bulk');break;
    case 'new-vaccine':state.vaccineEditing=null;state.vaccineRequestId=crypto.randomUUID();go('vaccine-form');break;
    case 'new-health':go('health-kind');break;
    case 'pick-health':
@@ -580,6 +686,8 @@ app.addEventListener('click',event=>{
 app.addEventListener('change',event=>{
  const target=event.target;
  if(target.id==='pet-selector'){const id=target.value;busy(null,async()=>{state.pet=state.pets.find(p=>p.id===id);await loadPet({tab:state.tab});});return;}
+ if(target.id==='bulk-input'){chooseBulk(target.files);return;}
+ if(target.dataset.bulk!==undefined){const item=state.bulk.items[Number(target.dataset.bulk)];if(item&&!item.blocked){item.selected=target.checked;refreshBulkCount();}return;}
  if(target.name==='photo'){previewPhoto(target);return;}
  if(target.name==='species'){document.querySelector('#breed-field').innerHTML=breedField(target.value,'');return;}
  if(target.name==='estimated'||target.name==='birthDate')syncBirthFields();

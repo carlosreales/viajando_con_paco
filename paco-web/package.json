@@ -1,16 +1,21 @@
 {
   "name": "paco-dejando-huella",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node --env-file-if-exists=.env hostinger.mjs",
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check server.mjs && node --check hostinger.mjs && node --check src/app.js && node --check src/backend.js && node --check src/domain.js && node --check src/sw.js && node --check lib/photos.mjs && node --check lib/config.mjs"
+    "check": "node --check server.mjs && node --check hostinger.mjs && node --check src/app.js && node --check src/backend.js && node --check src/domain.js && node --check src/sw.js && node --check lib/photos.mjs && node --check lib/config.mjs && node --check src/exif.js && node --check src/detector.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",
+    "@tensorflow-models/coco-ssd": "^2.2.3",
+    "@tensorflow/tfjs-backend-cpu": "^4.22.0",
+    "@tensorflow/tfjs-backend-webgl": "^4.22.0",
+    "@tensorflow/tfjs-converter": "^4.22.0",
+    "@tensorflow/tfjs-core": "^4.22.0",
     "esbuild": "^0.25.0",
     "sharp": "0.35.5"
   },

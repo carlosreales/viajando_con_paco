@@ -122,6 +122,10 @@ test('Static shell: installable assets, legal pages and security headers',{skip:
   assert.equal((await fetch(base+'/',{headers:{'If-None-Match':home.headers.get('etag')}})).status,304);
   const privacy=await (await fetch(base+'/privacidad')).text();assert.match(privacy,/Política de privacidad/);assert.match(privacy,/mailto:hola@pawco\.test/);assert.match(privacy,/Ana &amp; Cía/);assert.doesNotMatch(privacy,/\{\{/);
   for(const page of ['/terminos','/eliminar-cuenta','/ayuda'])assert.equal((await fetch(base+page)).status,200);
+  // Detector de mascotas: se sirve desde el propio dominio (sin terceros) y el modelo queda en caché.
+  assert.match((await fetch(base+'/detector.js')).headers.get('content-type'),/javascript/);
+  const model=await fetch(base+'/models/coco-ssd/model.json');assert.equal(model.status,200);assert.match(model.headers.get('content-type'),/application\/json/);
+  const weights=await fetch(base+'/models/coco-ssd/weights.bin',{method:'HEAD'});assert.equal(weights.status,200);assert.match(weights.headers.get('cache-control'),/max-age=604800/);
   assert.equal((await fetch(base+'/.env')).status,404);assert.equal((await fetch(base+'/..%2f.env')).status,404);
  },{SUPPORT_EMAIL:'hola@pawco.test',LEGAL_NAME:'Ana & Cía'});
 });
